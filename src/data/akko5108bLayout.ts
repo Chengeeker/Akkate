@@ -191,6 +191,65 @@ export const HID_KEY_OPTIONS: Array<{ code: number; label: string }> = [
   { code: 0xe4, label: "RCtrl" }, { code: 0xe5, label: "RShift" }, { code: 0xe6, label: "RAlt" }, { code: 0xe7, label: "RWin/Menu" },
 ];
 
+export const HID_KEY_GROUPS: Array<{ title: string; keys: Array<{ code: number; label: string }> }> = [
+  {
+    title: "字母 A–Z",
+    keys: HID_KEY_OPTIONS.filter((k) => k.code >= 0x04 && k.code <= 0x1d),
+  },
+  {
+    title: "数字与符号",
+    keys: HID_KEY_OPTIONS.filter(
+      (k) => (k.code >= 0x1e && k.code <= 0x27) || (k.code >= 0x2d && k.code <= 0x38)
+    ),
+  },
+  {
+    title: "控制与编辑",
+    keys: HID_KEY_OPTIONS.filter(
+      (k) =>
+        (k.code >= 0x28 && k.code <= 0x2c) ||
+        k.code === 0x39 ||
+        (k.code >= 0x46 && k.code <= 0x52)
+    ),
+  },
+  {
+    title: "功能键 F1–F12",
+    keys: HID_KEY_OPTIONS.filter((k) => k.code >= 0x3a && k.code <= 0x45),
+  },
+  {
+    title: "修饰键",
+    keys: HID_KEY_OPTIONS.filter((k) => k.code >= 0xe0 && k.code <= 0xe7),
+  },
+];
+
+export function isDefaultBindingLabel(physicalLabel: string, bindingLabel: string): boolean {
+  const norm = (s: string) => s.trim().toLowerCase().replace(/\s+/g, "");
+  const p = norm(physicalLabel);
+  const b = norm(bindingLabel);
+  if (p === b) return true;
+  const aliases: Record<string, string[]> = {
+    bksp: ["backspace"],
+    del: ["delete"],
+    ins: ["insert"],
+    hom: ["home"],
+    pgu: ["pageup"],
+    pgd: ["pagedown"],
+    caps: ["capslock"],
+    prt: ["printscreen"],
+    scr: ["scrolllock"],
+    pau: ["pause"],
+    ent: ["enter"],
+    ctrl: ["lctrl", "rctrl"],
+    shift: ["lshift", "rshift"],
+    alt: ["lalt", "ralt"],
+    win: ["lwin", "rwin"],
+    menu: ["rwin/menu", "menu"],
+    "计算": ["计算器"],
+    "音量+": ["音量+"],
+    "音量-": ["音量-"],
+  };
+  return (aliases[p] ?? []).includes(b);
+}
+
 export const MEDIA_KEY_OPTIONS: Array<{ lo: number; hi: number; label: string }> = [
   { lo: 0xe9, hi: 0x00, label: "音量 +" },
   { lo: 0xea, hi: 0x00, label: "音量 -" },

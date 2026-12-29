@@ -1,10 +1,25 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Sparkles, Palette, Keyboard as KeyboardIcon, Terminal, Moon, Trash2, Plus, Circle, Square, Eraser } from "lucide-react";
+import {
+  Sparkles,
+  Palette,
+  Keyboard as KeyboardIcon,
+  Terminal,
+  Moon,
+  Trash2,
+  Plus,
+  Circle,
+  Square,
+  Eraser,
+  ArrowRight,
+  Search,
+  Radio,
+} from "lucide-react";
 import { api } from "../api/bridge";
 import { KeyboardMatrix108 } from "../components/KeyboardMatrix108";
 import {
   AKKO_5108B_KEYS,
   AKKO_LED_EFFECTS,
+  HID_KEY_GROUPS,
   HID_KEY_OPTIONS,
   MEDIA_KEY_OPTIONS,
   MOUSE_KEY_OPTIONS,
@@ -73,6 +88,8 @@ export function KeyboardPage({ status, busy, onStatusUpdate, onNotify }: Keyboar
   const [bindMediaIdx, setBindMediaIdx] = useState(0);
   const [bindMouseCode, setBindMouseCode] = useState(0x01);
   const [bindMacroIdx, setBindMacroIdx] = useState(0);
+  const [keyFilter, setKeyFilter] = useState("");
+  const [capturingKey, setCapturingKey] = useState(false);
 
   // Macro editor
   const [macroSlot, setMacroSlot] = useState(0);
@@ -128,7 +145,75 @@ export function KeyboardPage({ status, busy, onStatusUpdate, onNotify }: Keyboar
     if (tab !== "macro" && recording) {
       setRecording(false);
     }
-  }, [tab, recording]);
+    if (tab !== "keymap" && capturingKey) {
+      setCapturingKey(false);
+    }
+  }, [tab, recording, capturingKey]);
+
+  // Auto-sync remap workbench when selecting a key or switching layer/profile
+  useEffect(() => {
+    if (tab !== "keymap" || selectedKey === null) return;
+    const b = bindings.find((item) => item.index === selectedKey);
+    if (!b) return;
+    if (b.configType === 0 && b.b1 === 0 && b.b2 === 0 && b.b3 === 0) {
+      setBindKind("disable");
+    } else if (b.configType === 0) {
+      setBindKind("hid");
+      setBindMods(b.b1);
+      setBindHidCode(b.b2 || 0x04);
+    } else if (b.configType === 3) {
+      setBindKind("media");
+      const idx = MEDIA_KEY_OPTIONS.findIndex((m) => m.lo === b.b2 && m.hi === b.b3);
+      setBindMediaIdx(idx >= 0 ? idx : 0);
+    } else if (b.configType === 1) {
+      setBindKind("mouse");
+      setBindMouseCode(b.b2 || 0x01);
+    } else if (b.configType === 9) {
+      setBindKind("macro");
+      setBindMacroIdx(Math.max(0, Math.min(15, b.b2)));
+    } else {
+      setBindKind("hid");
+      setBindMods(0);
+      setBindHidCode(0x04);
+    }
+  }, [tab, selectedKey, bindings]);
+
+  // Live single-key/combo capture in Keymap workbench
+  useEffect(() => {
+    if (!capturingKey) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.code === "Escape") {
+        setCapturingKey(false);
+        return;
+      }
+      const isBareModifier = [
+        "ControlLeft",
+        "ControlRight",
+        "ShiftLeft",
+        "ShiftRight",
+        "AltLeft",
+        "AltRight",
+        "MetaLeft",
+        "MetaRight",
+      ].includes(e.code);
+      if (isBareModifier) return;
+      const hid = domCodeToHid(e.code);
+      if (hid === null) return;
+      let mods = 0;
+      if (e.ctrlKey) mods |= 0x01;
+      if (e.shiftKey) mods |= 0x02;
+      if (e.altKey) mods |= 0x04;
+      if (e.metaKey) mods |= 0x08;
+      setBindKind("hid");
+      setBindMods(mods);
+      setBindHidCode(hid);
+      setCapturingKey(false);
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [capturingKey]);
 
   useEffect(() => {
     if (!recording) return;
@@ -294,8 +379,32 @@ export function KeyboardPage({ status, busy, onStatusUpdate, onNotify }: Keyboar
 
   const selectedKeyDef = AKKO_5108B_KEYS.find((k) => k.index === selectedKey);
 
+  const targetPreviewLabel = (() => {
+    if (bindKind === "disable") return "禁用此键";
+    if (bindKind === "media") return MEDIA_KEY_OPTIONS[bindMediaIdx]?.label ?? "多媒体功能";
+    if (bindKind === "mouse") {
+      return MOUSE_KEY_OPTIONS.find((m) => m.code === bindMouseCode)?.label ?? "鼠标按键";
+    }
+    if (bindKind === "macro") return `宏 ${bindMacroIdx + 1}`;
+    const mods: string[] = [];
+    if (bindMods & 0x01) mods.push("Ctrl");
+    if (bindMods & 0x02) mods.push("Shift");
+    if (bindMods & 0x04) mods.push("Alt");
+    if (bindMods & 0x08) mods.push("Win");
+    const keyLabel = keycodeLabel(bindHidCode);
+    return mods.length ? `${mods.join(" + ")} + ${keyLabel}` : keyLabel;
+  })();
+
+  const normalizedFilter = keyFilter.trim().toLowerCase();
+  const filteredKeyGroups = normalizedFilter
+    ? HID_KEY_GROUPS.map((g) => ({
+        ...g,
+        keys: g.keys.filter((k) => k.label.toLowerCase().includes(normalizedFilter)),
+      })).filter((g) => g.keys.length > 0)
+    : HID_KEY_GROUPS;
+
   return (
-    <div className="page-stack">
+    <div className={`page-stack ${tab === "keymap" || tab === "userpic" ? "kb-stage" : "wide"}`}>
       <div className="page-header">
         <div>
           <h1 className="page-title">键盘 · Akko 5108B</h1>
@@ -693,85 +802,208 @@ export function KeyboardPage({ status, busy, onStatusUpdate, onNotify }: Keyboar
             selectedIndex={selectedKey}
             onSelectKey={setSelectedKey}
             subtitleMap={subtitleMap}
+            isFnLayer={mapLayer !== "base"}
           />
 
-          <div className="m3-inset" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 8 }}>
-              <span className="section-title">
-                选中按键：{selectedKeyDef?.label ?? "未选中"} {selectedKey !== null ? `(索引 ${selectedKey})` : ""}
-              </span>
-              <span className="caption">
-                当前：{selectedKey !== null ? describeBinding(bindings.find((b) => b.index === selectedKey)) : "—"}
-              </span>
+          <div className="remap-workbench">
+            <div className="remap-summary">
+              <div className="remap-flow">
+                <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                  <span className="caption">
+                    当前物理按键 {selectedKey !== null ? `· 索引 #${selectedKey}` : ""}
+                  </span>
+                  <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                    <span className="remap-key-badge">{selectedKeyDef?.label ?? "未选中"}</span>
+                    <ArrowRight size={18} color="var(--md-on-surface-variant)" />
+                    <span className="remap-target-badge">{targetPreviewLabel}</span>
+                  </div>
+                </div>
+              </div>
+
+              <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+                <span className="caption">
+                  当前写入值：
+                  {selectedKey !== null
+                    ? describeBinding(bindings.find((b) => b.index === selectedKey))
+                    : "—"}
+                </span>
+                <button
+                  type="button"
+                  className="btn btn-filled"
+                  style={{ minHeight: 44, padding: "0 24px" }}
+                  disabled={busy || !connected || selectedKey === null}
+                  onClick={handleBindSave}
+                >
+                  写入改键
+                </button>
+              </div>
             </div>
 
-            <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
-              <select className="m3-select" value={bindKind} onChange={(e) => setBindKind(e.target.value as typeof bindKind)}>
-                <option value="hid">标准按键 / 组合键</option>
-                <option value="media">多媒体 / 系统功能</option>
-                <option value="mouse">鼠标按键</option>
-                <option value="macro">触发宏</option>
-                <option value="disable">禁用此键</option>
-              </select>
+            <div className="segmented" role="group" aria-label="改键类型" style={{ alignSelf: "flex-start", flexWrap: "wrap" }}>
+              {(
+                [
+                  { id: "hid", label: "标准按键 / 组合键" },
+                  { id: "media", label: "多媒体与系统" },
+                  { id: "mouse", label: "鼠标按键" },
+                  { id: "macro", label: "触发宏" },
+                  { id: "disable", label: "禁用此键" },
+                ] as const
+              ).map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  className={bindKind === item.id ? "active" : ""}
+                  onClick={() => {
+                    setCapturingKey(false);
+                    setBindKind(item.id);
+                  }}
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>
 
-              {bindKind === "hid" && (
-                <>
-                  <select className="m3-select" value={bindHidCode} onChange={(e) => setBindHidCode(Number(e.target.value))}>
-                    {HID_KEY_OPTIONS.map((k) => (
-                      <option key={k.code} value={k.code}>{k.label}</option>
+            {bindKind === "hid" && (
+              <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
+                  <div className="mod-chips">
+                    <button
+                      type="button"
+                      className={`btn btn-sm ${capturingKey ? "btn-danger" : "btn-tonal"}`}
+                      style={{ minHeight: 40 }}
+                      onClick={() => setCapturingKey((v) => !v)}
+                    >
+                      <Radio size={15} />
+                      {capturingKey ? "请按下目标按键（Esc 取消）" : "按键捕获"}
+                    </button>
+                    {(
+                      [
+                        { bit: 0x01, label: "Ctrl" },
+                        { bit: 0x02, label: "Shift" },
+                        { bit: 0x04, label: "Alt" },
+                        { bit: 0x08, label: "Win" },
+                      ] as const
+                    ).map((m) => (
+                      <button
+                        key={m.bit}
+                        type="button"
+                        className={`mod-chip ${(bindMods & m.bit) !== 0 ? "active" : ""}`}
+                        aria-pressed={(bindMods & m.bit) !== 0}
+                        onClick={() => setBindMods((prev) => prev ^ m.bit)}
+                      >
+                        {m.label}
+                      </button>
                     ))}
-                  </select>
-                  {[
-                    { bit: 0x01, label: "Ctrl" },
-                    { bit: 0x02, label: "Shift" },
-                    { bit: 0x04, label: "Alt" },
-                    { bit: 0x08, label: "Win" },
-                  ].map((m) => (
-                    <label key={m.bit} style={{ display: "inline-flex", alignItems: "center", gap: 4, fontSize: 13 }}>
-                      <input
-                        type="checkbox"
-                        checked={(bindMods & m.bit) !== 0}
-                        onChange={() => setBindMods((prev) => prev ^ m.bit)}
-                      />
-                      {m.label}
-                    </label>
-                  ))}
-                </>
-              )}
+                  </div>
 
-              {bindKind === "media" && (
-                <select className="m3-select" value={bindMediaIdx} onChange={(e) => setBindMediaIdx(Number(e.target.value))}>
-                  {MEDIA_KEY_OPTIONS.map((m, idx) => (
-                    <option key={m.label} value={idx}>{m.label}</option>
-                  ))}
-                </select>
-              )}
+                  <div style={{ position: "relative", display: "inline-flex", alignItems: "center" }}>
+                    <Search
+                      size={15}
+                      style={{
+                        position: "absolute",
+                        left: 12,
+                        color: "var(--md-on-surface-variant)",
+                        pointerEvents: "none",
+                      }}
+                    />
+                    <input
+                      type="text"
+                      className="m3-input"
+                      style={{ paddingLeft: 34, width: 200 }}
+                      placeholder="筛选按键（如 F5 / Esc）"
+                      aria-label="筛选目标按键"
+                      value={keyFilter}
+                      onChange={(e) => setKeyFilter(e.target.value)}
+                    />
+                  </div>
+                </div>
 
-              {bindKind === "mouse" && (
-                <select className="m3-select" value={bindMouseCode} onChange={(e) => setBindMouseCode(Number(e.target.value))}>
-                  {MOUSE_KEY_OPTIONS.map((m) => (
-                    <option key={m.code} value={m.code}>{m.label}</option>
-                  ))}
-                </select>
-              )}
+                {filteredKeyGroups.length === 0 ? (
+                  <p className="caption" style={{ margin: 0 }}>
+                    未找到匹配「{keyFilter}」的按键。
+                  </p>
+                ) : (
+                  <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+                    {filteredKeyGroups.map((group) => (
+                      <div key={group.title}>
+                        <h3 className="picker-group-title">{group.title}</h3>
+                        <div className="key-picker-grid">
+                          {group.keys.map((k) => (
+                            <button
+                              key={k.code}
+                              type="button"
+                              className={`picker-btn ${bindHidCode === k.code ? "active" : ""}`}
+                              aria-pressed={bindHidCode === k.code}
+                              onClick={() => setBindHidCode(k.code)}
+                            >
+                              {k.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
 
-              {bindKind === "macro" && (
-                <select className="m3-select" value={bindMacroIdx} onChange={(e) => setBindMacroIdx(Number(e.target.value))}>
-                  {Array.from({ length: 16 }, (_, i) => (
-                    <option key={i} value={i}>宏 {i + 1}</option>
-                  ))}
-                </select>
-              )}
+            {bindKind === "media" && (
+              <div className="option-picker-grid">
+                {MEDIA_KEY_OPTIONS.map((m, idx) => (
+                  <button
+                    key={m.label}
+                    type="button"
+                    className={`picker-btn ${bindMediaIdx === idx ? "active" : ""}`}
+                    aria-pressed={bindMediaIdx === idx}
+                    onClick={() => setBindMediaIdx(idx)}
+                  >
+                    {m.label}
+                  </button>
+                ))}
+              </div>
+            )}
 
-              <button
-                type="button"
-                className="btn btn-filled"
-                disabled={busy || !connected || selectedKey === null}
-                onClick={handleBindSave}
-              >
-                写入改键
-              </button>
-            </div>
+            {bindKind === "mouse" && (
+              <div className="option-picker-grid">
+                {MOUSE_KEY_OPTIONS.map((m) => (
+                  <button
+                    key={m.code}
+                    type="button"
+                    className={`picker-btn ${bindMouseCode === m.code ? "active" : ""}`}
+                    aria-pressed={bindMouseCode === m.code}
+                    onClick={() => setBindMouseCode(m.code)}
+                  >
+                    {m.label}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {bindKind === "macro" && (
+              <div className="key-picker-grid">
+                {Array.from({ length: 16 }, (_, i) => (
+                  <button
+                    key={i}
+                    type="button"
+                    className={`picker-btn ${bindMacroIdx === i ? "active" : ""}`}
+                    aria-pressed={bindMacroIdx === i}
+                    onClick={() => setBindMacroIdx(i)}
+                  >
+                    宏 {i + 1}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {bindKind === "disable" && (
+              <div className="notice-banner">
+                <span>
+                  点击「写入改键」后，<strong>{selectedKeyDef?.label ?? "当前按键"}</strong> 在
+                  {mapLayer === "base" ? "标准层" : mapLayer === "fn_win" ? " Fn 层 (Win)" : " Fn 层 (Mac)"}
+                  上将被禁用（不再发送任何键值）。
+                </span>
+              </div>
+            )}
           </div>
         </section>
       )}
