@@ -5,6 +5,7 @@ import type {
   AkkoSleepTimes,
   AkkoStatus,
   AppSettings,
+  DeviceErrorPayload,
   G3mProEdit,
   G3mProStatus,
   KeyBinding,
@@ -68,6 +69,9 @@ const mockOverview: OverviewState = {
 
 const mockSettings: AppSettings = {
   theme: "system",
+  palette: "sage",
+  customSeedHex: "#3E6837",
+  fontScale: 100,
   minimizeToTray: true,
   pollIntervalSec: 15,
   autostart: false,
@@ -227,5 +231,10 @@ export const api = {
   async onDevicesUpdated(cb: (state: OverviewState) => void): Promise<UnlistenFn> {
     if (!isTauri()) return () => {};
     return listen<OverviewState>("devices-updated", (e) => cb(e.payload));
+  },
+
+  async onDeviceError(cb: (payload: DeviceErrorPayload) => void): Promise<UnlistenFn> {
+    if (!isTauri()) return () => {};
+    return listen<DeviceErrorPayload>("device-error", (e) => cb(e.payload));
   },
 };

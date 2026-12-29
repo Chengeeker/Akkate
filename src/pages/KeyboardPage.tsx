@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Sparkles, Palette, Keyboard as KeyboardIcon, Terminal, Moon, Trash2, Plus } from "lucide-react";
 import { api } from "../api/bridge";
 import { KeyboardMatrix108 } from "../components/KeyboardMatrix108";
@@ -32,11 +32,18 @@ interface KeyboardPageProps {
 
 type KbTab = "led" | "userpic" | "keymap" | "macro" | "sleep";
 
-const SWATCHES = ["#ffffff", "#cfbdfe", "#6750a4", "#3b82f6", "#10b981", "#f59e0b", "#ef4444", "#ec4899"];
+const SWATCHES = ["#ffffff", "#bef0b2", "#3e6837", "#3b82f6", "#10b981", "#f59e0b", "#ef4444", "#ec4899"];
 
 export function KeyboardPage({ status, busy, onStatusUpdate, onNotify }: KeyboardPageProps) {
   const [tab, setTab] = useState<KbTab>("led");
   const connected = Boolean(status?.connected);
+  const [syncState, setSyncState] = useState<"idle" | "syncing" | "synced" | "error">("idle");
+  const localDirtyUntilRef = useRef<number>(0);
+  const ledThrottleRef = useRef<number | null>(null);
+  const sideThrottleRef = useRef<number | null>(null);
+  const pendingLedRef = useRef<AkkoLedParams | null>(null);
+  const pendingSideRef = useRef<AkkoLedParams | null>(null);
+  const syncedTimerRef = useRef<number | null>(null);
 
   // LED draft
   const [ledDraft, setLedDraft] = useState<AkkoLedParams>(
@@ -48,7 +55,7 @@ export function KeyboardPage({ status, busy, onStatusUpdate, onNotify }: Keyboar
 
   // UserPic
   const [picSlot, setPicSlot] = useState(0);
-  const [paintColor, setPaintColor] = useState("#6750a4");
+  const [paintColor, setPaintColor] = useState("#3e6837");
   const [keyColors, setKeyColors] = useState<RgbColor[]>(() =>
     Array.from({ length: 114 }, () => ({ r: 255, g: 255, b: 255 }))
   );
@@ -79,13 +86,21 @@ export function KeyboardPage({ status, busy, onStatusUpdate, onNotify }: Keyboar
   const [debounceDraft, setDebounceDraft] = useState(status?.debounceMs ?? 0);
 
   useEffect(() => {
-    if (status) {
-      setLedDraft(status.led);
-      setSideDraft(status.sideLed);
-      setSleepDraft(status.sleep);
-      setDebounceDraft(status.debounceMs);
-    }
+    if (!status) return;
+    if (Date.now() < localDirtyUntilRef.current) return;
+    setLedDraft(status.led);
+    setSideDraft(status.sideLed);
+    setSleepDraft(status.sleep);
+    setDebounceDraft(status.debounceMs);
   }, [status]);
+
+  useEffect(() => {
+    return () => {
+      if (ledThrottleRef.current !== null) window.clearTimeout(ledThrottleRef.current);
+      if (sideThrottleRef.current !== null) window.clearTimeout(sideThrottleRef.current);
+      if (syncedTimerRef.current !== null) window.clearTimeout(syncedTimerRef.current);
+    };
+  }, []);
 
   useEffect(() => {
     if (!connected) return;
@@ -108,27 +123,95 @@ export function KeyboardPage({ status, busy, onStatusUpdate, onNotify }: Keyboar
     }
   }, [connected, tab, picSlot, mapProfile, mapLayer, macroSlot, onNotify]);
 
-  const applyLed = async (next: AkkoLedParams) => {
-    setLedDraft(next);
-    try {
-      const s = await api.akkoSetLed(next);
-      onStatusUpdate(s);
-      onNotify("主灯效已应用");
-    } catch (e) {
-      onNotify(String(e), true);
-    }
-  };
+  const markSynced = useCallback(() => {
+    setSyncState("synced");
+    if (syncedTimerRef.current !== null) window.clearTimeout(syncedTimerRef.current);
+    syncedTimerRef.current = window.setTimeout(() => setSyncState("idle"), 1600);
+  }, []);
 
-  const applySideLed = async (next: AkkoLedParams) => {
-    setSideDraft(next);
-    try {
-      const s = await api.akkoSetSideLed(next);
-      onStatusUpdate(s);
-      onNotify("侧灯已应用");
-    } catch (e) {
-      onNotify(String(e), true);
-    }
-  };
+  const applyLed = useCallback(
+    async (next: AkkoLedParams) => {
+      localDirtyUntilRef.current = Date.now() + 1200;
+      setLedDraft(next);
+      setSyncState("syncing");
+      try {
+        const s = await api.akkoSetLed(next);
+        onStatusUpdate(s);
+        markSynced();
+      } catch (e) {
+        setSyncState("error");
+        onNotify(String(e), true);
+      }
+    },
+    [markSynced, onNotify, onStatusUpdate]
+  );
+
+  const scheduleLed = useCallback(
+    (next: AkkoLedParams) => {
+      localDirtyUntilRef.current = Date.now() + 1200;
+      setLedDraft(next);
+      pendingLedRef.current = next;
+      if (ledThrottleRef.current !== null) return;
+      setSyncState("syncing");
+      ledThrottleRef.current = window.setTimeout(async () => {
+        ledThrottleRef.current = null;
+        const payload = pendingLedRef.current;
+        pendingLedRef.current = null;
+        if (!payload) return;
+        try {
+          const s = await api.akkoSetLed(payload);
+          onStatusUpdate(s);
+          markSynced();
+        } catch (e) {
+          setSyncState("error");
+          onNotify(String(e), true);
+        }
+      }, 50);
+    },
+    [markSynced, onNotify, onStatusUpdate]
+  );
+
+  const applySideLed = useCallback(
+    async (next: AkkoLedParams) => {
+      localDirtyUntilRef.current = Date.now() + 1200;
+      setSideDraft(next);
+      setSyncState("syncing");
+      try {
+        const s = await api.akkoSetSideLed(next);
+        onStatusUpdate(s);
+        markSynced();
+      } catch (e) {
+        setSyncState("error");
+        onNotify(String(e), true);
+      }
+    },
+    [markSynced, onNotify, onStatusUpdate]
+  );
+
+  const scheduleSideLed = useCallback(
+    (next: AkkoLedParams) => {
+      localDirtyUntilRef.current = Date.now() + 1200;
+      setSideDraft(next);
+      pendingSideRef.current = next;
+      if (sideThrottleRef.current !== null) return;
+      setSyncState("syncing");
+      sideThrottleRef.current = window.setTimeout(async () => {
+        sideThrottleRef.current = null;
+        const payload = pendingSideRef.current;
+        pendingSideRef.current = null;
+        if (!payload) return;
+        try {
+          const s = await api.akkoSetSideLed(payload);
+          onStatusUpdate(s);
+          markSynced();
+        } catch (e) {
+          setSyncState("error");
+          onNotify(String(e), true);
+        }
+      }, 50);
+    },
+    [markSynced, onNotify, onStatusUpdate]
+  );
 
   const handleBindSave = async () => {
     if (selectedKey === null) return;
@@ -236,16 +319,21 @@ export function KeyboardPage({ status, busy, onStatusUpdate, onNotify }: Keyboar
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
               <div>
                 <h2 className="section-title">主背光灯效</h2>
-                <p className="caption" style={{ margin: "3px 0 0" }}>选择内置灯效并调整亮度、速度与颜色。</p>
+                <p className="caption" style={{ margin: "3px 0 0" }}>切换即时下发；连续操作自动合并写入避免总线拥塞。</p>
               </div>
-              <button
-                type="button"
-                className="btn btn-filled btn-sm"
-                disabled={busy || !connected}
-                onClick={() => applyLed(ledDraft)}
-              >
-                写入主灯
-              </button>
+              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                {syncState === "syncing" && <span className="badge badge-primary">同步中…</span>}
+                {syncState === "synced" && <span className="badge badge-ok">已同步</span>}
+                {syncState === "error" && <span className="badge">重试失败</span>}
+                <button
+                  type="button"
+                  className="btn btn-tonal btn-sm"
+                  disabled={busy || !connected}
+                  onClick={() => applyLed(ledDraft)}
+                >
+                  强制写入
+                </button>
+              </div>
             </div>
 
             <div className="effect-grid">
@@ -275,7 +363,7 @@ export function KeyboardPage({ status, busy, onStatusUpdate, onNotify }: Keyboar
                     step={1}
                     value={ledDraft.brightness}
                     disabled={busy || !connected}
-                    onChange={(e) => setLedDraft({ ...ledDraft, brightness: Number(e.target.value) })}
+                    onChange={(e) => scheduleLed({ ...ledDraft, brightness: Number(e.target.value) })}
                   />
                 </div>
               </div>
@@ -290,7 +378,7 @@ export function KeyboardPage({ status, busy, onStatusUpdate, onNotify }: Keyboar
                     step={1}
                     value={ledDraft.speed}
                     disabled={busy || !connected}
-                    onChange={(e) => setLedDraft({ ...ledDraft, speed: Number(e.target.value) })}
+                    onChange={(e) => scheduleLed({ ...ledDraft, speed: Number(e.target.value) })}
                   />
                 </div>
               </div>
@@ -306,7 +394,7 @@ export function KeyboardPage({ status, busy, onStatusUpdate, onNotify }: Keyboar
                   disabled={busy || !connected || ledDraft.dazzle}
                   onChange={(e) => {
                     const c = hexToRgb(e.target.value);
-                    setLedDraft({ ...ledDraft, ...c, dazzle: false });
+                    scheduleLed({ ...ledDraft, ...c, dazzle: false });
                   }}
                 />
                 {SWATCHES.map((hex) => (
@@ -319,7 +407,7 @@ export function KeyboardPage({ status, busy, onStatusUpdate, onNotify }: Keyboar
                     disabled={busy || !connected}
                     onClick={() => {
                       const c = hexToRgb(hex);
-                      setLedDraft({ ...ledDraft, ...c, dazzle: false });
+                      applyLed({ ...ledDraft, ...c, dazzle: false });
                     }}
                   />
                 ))}
@@ -332,7 +420,7 @@ export function KeyboardPage({ status, busy, onStatusUpdate, onNotify }: Keyboar
                   aria-checked={ledDraft.dazzle}
                   className={`m3-switch ${ledDraft.dazzle ? "checked" : ""}`}
                   disabled={busy || !connected}
-                  onClick={() => setLedDraft({ ...ledDraft, dazzle: !ledDraft.dazzle })}
+                  onClick={() => applyLed({ ...ledDraft, dazzle: !ledDraft.dazzle })}
                 />
               </label>
             </div>
@@ -363,7 +451,7 @@ export function KeyboardPage({ status, busy, onStatusUpdate, onNotify }: Keyboar
                   max={4}
                   value={sideDraft.brightness}
                   disabled={busy || !connected}
-                  onChange={(e) => setSideDraft({ ...sideDraft, brightness: Number(e.target.value) })}
+                  onChange={(e) => scheduleSideLed({ ...sideDraft, brightness: Number(e.target.value) })}
                 />
               </div>
               <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
@@ -375,7 +463,7 @@ export function KeyboardPage({ status, busy, onStatusUpdate, onNotify }: Keyboar
                   max={4}
                   value={sideDraft.speed}
                   disabled={busy || !connected}
-                  onChange={(e) => setSideDraft({ ...sideDraft, speed: Number(e.target.value) })}
+                  onChange={(e) => scheduleSideLed({ ...sideDraft, speed: Number(e.target.value) })}
                 />
               </div>
             </div>
@@ -385,7 +473,7 @@ export function KeyboardPage({ status, busy, onStatusUpdate, onNotify }: Keyboar
                   className="m3-select"
                   value={sideDraft.mode}
                   disabled={busy || !connected}
-                  onChange={(e) => setSideDraft({ ...sideDraft, mode: Number(e.target.value) })}
+                  onChange={(e) => applySideLed({ ...sideDraft, mode: Number(e.target.value) })}
                 >
                   <option value={0}>关闭</option>
                   <option value={1}>常亮</option>
@@ -400,7 +488,7 @@ export function KeyboardPage({ status, busy, onStatusUpdate, onNotify }: Keyboar
                   disabled={busy || !connected || sideDraft.dazzle}
                   onChange={(e) => {
                     const c = hexToRgb(e.target.value);
-                    setSideDraft({ ...sideDraft, ...c, dazzle: false });
+                    scheduleSideLed({ ...sideDraft, ...c, dazzle: false });
                   }}
                 />
               </div>
@@ -412,7 +500,7 @@ export function KeyboardPage({ status, busy, onStatusUpdate, onNotify }: Keyboar
                   aria-checked={sideDraft.dazzle}
                   className={`m3-switch ${sideDraft.dazzle ? "checked" : ""}`}
                   disabled={busy || !connected}
-                  onClick={() => setSideDraft({ ...sideDraft, dazzle: !sideDraft.dazzle })}
+                  onClick={() => applySideLed({ ...sideDraft, dazzle: !sideDraft.dazzle })}
                 />
               </label>
             </div>
@@ -542,7 +630,7 @@ export function KeyboardPage({ status, busy, onStatusUpdate, onNotify }: Keyboar
             subtitleMap={subtitleMap}
           />
 
-          <div className="m3-card-elevated" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+          <div className="m3-inset" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
             <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 8 }}>
               <span className="section-title">
                 选中按键：{selectedKeyDef?.label ?? "未选中"} {selectedKey !== null ? `(索引 ${selectedKey})` : ""}
@@ -716,8 +804,7 @@ export function KeyboardPage({ status, busy, onStatusUpdate, onNotify }: Keyboar
                     justifyContent: "space-between",
                     padding: "8px 12px",
                     borderRadius: 10,
-                    background: "var(--md-surface-container)",
-                    border: "1px solid var(--md-card-outline)",
+                    background: "var(--md-surface-container-low)",
                   }}
                 >
                   <span>

@@ -125,10 +125,18 @@ export interface QuickPreset {
 
 export interface AppSettings {
   theme: "system" | "light" | "dark";
+  palette: string;
+  customSeedHex: string;
+  fontScale: number;
   minimizeToTray: boolean;
   pollIntervalSec: number;
   autostart: boolean;
   presets: QuickPreset[];
+}
+
+export interface DeviceErrorPayload {
+  device: string;
+  message: string;
 }
 
 export interface OverviewState {

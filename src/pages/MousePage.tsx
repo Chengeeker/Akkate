@@ -88,7 +88,7 @@ export function MousePage({ status, busy, onEdit }: MousePageProps) {
 
       <div style={{ display: "grid", gridTemplateColumns: "180px 1fr", gap: 16, alignItems: "start" }}>
         <MouseVisualG3m
-          ledColor={activeStage?.color ?? "#6750a4"}
+          ledColor={activeStage?.color ?? "#3e6837"}
           activeDpi={settings?.activeDpi ?? 0}
           pollingRateHz={settings?.pollingRateHz ?? 1000}
           connected={connected}
@@ -96,11 +96,14 @@ export function MousePage({ status, busy, onEdit }: MousePageProps) {
 
         {tab === "dpi" && (
           <section className="m3-card">
-            <div>
-              <h2 className="section-title">DPI 档位（共 7 档）</h2>
-              <p className="caption" style={{ margin: "3px 0 0" }}>
-                每次修改都会自动写入并重新回读校验字节，确保设置真实生效。
-              </p>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+              <div>
+                <h2 className="section-title">DPI 档位（共 7 档）</h2>
+                <p className="caption" style={{ margin: "3px 0 0" }}>
+                  每次修改都会自动写入并重新回读校验字节，确保设置真实生效。
+                </p>
+              </div>
+              {busy && <span className="badge badge-primary">正在写入并校验…</span>}
             </div>
             <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
               {(settings?.stages ?? []).map((stage) => {

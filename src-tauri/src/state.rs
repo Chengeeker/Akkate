@@ -1,9 +1,31 @@
 use crate::protocol::akko::{AkkoLedParams, AkkoStatus};
 use crate::protocol::hecate::G3mProStatus;
+use crate::worker::AkkoWorker;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+fn default_palette() -> String {
+    "sage".to_string()
+}
+
+fn default_custom_seed() -> String {
+    "#3E6837".to_string()
+}
+
+fn default_font_scale() -> u16 {
+    100
+}
+
+fn now_epoch_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -23,6 +45,12 @@ pub struct QuickPreset {
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
     pub theme: String, // "system" | "light" | "dark"
+    #[serde(default = "default_palette")]
+    pub palette: String, // "sage" | "blue" | "teal" | "orange" | "neutral" | "purple" | "custom"
+    #[serde(default = "default_custom_seed")]
+    pub custom_seed_hex: String,
+    #[serde(default = "default_font_scale")]
+    pub font_scale: u16,
     pub minimize_to_tray: bool,
     pub poll_interval_sec: u32,
     pub autostart: bool,
@@ -33,6 +61,9 @@ impl Default for AppSettings {
     fn default() -> Self {
         Self {
             theme: "system".to_string(),
+            palette: default_palette(),
+            custom_seed_hex: default_custom_seed(),
+            font_scale: default_font_scale(),
             minimize_to_tray: true,
             poll_interval_sec: 15,
             autostart: false,
@@ -120,6 +151,8 @@ pub struct OverviewState {
 pub struct AppState {
     pub akko_lock: Mutex<()>,
     pub hecate_lock: Mutex<()>,
+    pub akko_worker: AkkoWorker,
+    pub last_user_activity_ms: AtomicU64,
     pub settings: Mutex<AppSettings>,
     pub overview: Mutex<OverviewState>,
     settings_path: PathBuf,
@@ -132,10 +165,22 @@ impl AppState {
         Self {
             akko_lock: Mutex::new(()),
             hecate_lock: Mutex::new(()),
+            akko_worker: AkkoWorker::new(),
+            last_user_activity_ms: AtomicU64::new(0),
             settings: Mutex::new(settings),
             overview: Mutex::new(OverviewState::default()),
             settings_path,
         }
+    }
+
+    pub fn mark_user_activity(&self) {
+        self.last_user_activity_ms
+            .store(now_epoch_ms(), Ordering::Relaxed);
+    }
+
+    pub fn is_user_recently_active(&self, window_ms: u64) -> bool {
+        let last = self.last_user_activity_ms.load(Ordering::Relaxed);
+        last > 0 && now_epoch_ms().saturating_sub(last) < window_ms
     }
 
     pub fn save_settings(&self, settings: &AppSettings) -> Result<(), String> {

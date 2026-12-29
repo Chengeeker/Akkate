@@ -486,6 +486,15 @@ pub fn find_akko_interface() -> Result<Option<HidDeviceInfo>, String> {
     Ok(fallback.cloned())
 }
 
+pub fn is_transient_hid_error(err: &str) -> bool {
+    err.contains("(错误码 31)")
+        || err.contains("(错误码 121)")
+        || err.contains("(错误码 170)")
+        || err.contains("(错误码 1167)")
+        || err.contains("(错误码 23)")
+        || err.contains("(错误码 2)")
+}
+
 pub struct AkkoDriver {
     handle: FeatureHidHandle,
     info: HidDeviceInfo,
@@ -493,49 +502,141 @@ pub struct AkkoDriver {
 
 impl AkkoDriver {
     pub fn open() -> Result<Self, String> {
-        let info = find_akko_interface()?
-            .ok_or_else(|| "未检测到 Akko 5108B 键盘（请确认 USB 有线连接或已切换有线模式）".to_string())?;
+        let info = find_akko_interface()?.ok_or_else(|| {
+            "未检测到 Akko 5108B 键盘（请确认 USB 有线连接或已切换有线模式）".to_string()
+        })?;
         let handle = FeatureHidHandle::open(&info.path)?;
         Ok(Self { handle, info })
     }
 
-    fn query_echo(&self, cmd_byte: u8, params: &[u8]) -> Result<[u8; 64], String> {
-        let req = build_feature_packet(cmd_byte, params, ChecksumType::Bit7);
-        let mut last_resp = [0u8; 64];
-        for _ in 0..3 {
-            self.handle.set_feature(&req)?;
-            thread::sleep(Duration::from_millis(40));
-            let mut buf = [0u8; 65];
-            self.handle.get_feature(&mut buf)?;
-            last_resp.copy_from_slice(&buf[1..65]);
-            if last_resp[0] == cmd_byte {
-                return Ok(last_resp);
-            }
-            thread::sleep(Duration::from_millis(25));
-        }
-        Ok(last_resp)
-    }
-
-    fn query_raw(&self, cmd_byte: u8, params: &[u8]) -> Result<[u8; 64], String> {
-        let req = build_feature_packet(cmd_byte, params, ChecksumType::Bit7);
-        self.handle.set_feature(&req)?;
-        thread::sleep(Duration::from_millis(40));
-        let mut buf = [0u8; 65];
-        self.handle.get_feature(&mut buf)?;
-        let mut out = [0u8; 64];
-        out.copy_from_slice(&buf[1..65]);
-        Ok(out)
-    }
-
-    fn send_packet(&self, pkt: &[u8; 65], delay_ms: u64) -> Result<(), String> {
-        self.handle.set_feature(pkt)?;
-        if delay_ms > 0 {
-            thread::sleep(Duration::from_millis(delay_ms));
-        }
+    pub fn reconnect(&mut self) -> Result<(), String> {
+        let info = find_akko_interface()?.ok_or_else(|| {
+            "未检测到 Akko 5108B 键盘（请确认 USB 有线连接或已切换有线模式）".to_string()
+        })?;
+        self.handle = FeatureHidHandle::open(&info.path)?;
+        self.info = info;
         Ok(())
     }
 
-    pub fn read_status(&self) -> Result<AkkoStatus, String> {
+    fn query_echo(&mut self, cmd_byte: u8, params: &[u8]) -> Result<[u8; 64], String> {
+        let req = build_feature_packet(cmd_byte, params, ChecksumType::Bit7);
+        let backoffs = [60u64, 120, 220, 350];
+        let mut last_resp = [0u8; 64];
+        let mut last_err = String::new();
+        for (attempt, &delay) in backoffs.iter().enumerate() {
+            match self.handle.set_feature(&req) {
+                Ok(()) => {
+                    thread::sleep(Duration::from_millis(45));
+                    let mut buf = [0u8; 65];
+                    match self.handle.get_feature(&mut buf) {
+                        Ok(()) => {
+                            last_resp.copy_from_slice(&buf[1..65]);
+                            if last_resp[0] == cmd_byte {
+                                return Ok(last_resp);
+                            }
+                            last_err = format!(
+                                "读取响应未同步 (期望 0x{cmd_byte:02X}, 收到 0x{:02X})",
+                                last_resp[0]
+                            );
+                        }
+                        Err(e) => {
+                            last_err = e.clone();
+                            if is_transient_hid_error(&e) && attempt + 1 < backoffs.len() {
+                                thread::sleep(Duration::from_millis(delay));
+                                let _ = self.reconnect();
+                                continue;
+                            }
+                            return Err(e);
+                        }
+                    }
+                }
+                Err(e) => {
+                    last_err = e.clone();
+                    if is_transient_hid_error(&e) && attempt + 1 < backoffs.len() {
+                        thread::sleep(Duration::from_millis(delay));
+                        let _ = self.reconnect();
+                        continue;
+                    }
+                    return Err(e);
+                }
+            }
+            thread::sleep(Duration::from_millis(delay));
+        }
+        if last_resp[0] == cmd_byte {
+            Ok(last_resp)
+        } else if !last_err.is_empty() && last_resp[0] == 0 {
+            Err(last_err)
+        } else {
+            Ok(last_resp)
+        }
+    }
+
+    fn query_raw(&mut self, cmd_byte: u8, params: &[u8]) -> Result<[u8; 64], String> {
+        let req = build_feature_packet(cmd_byte, params, ChecksumType::Bit7);
+        let backoffs = [60u64, 120, 220, 350];
+        let mut last_err = String::new();
+        for (attempt, &delay) in backoffs.iter().enumerate() {
+            match self.handle.set_feature(&req) {
+                Ok(()) => {
+                    thread::sleep(Duration::from_millis(45));
+                    let mut buf = [0u8; 65];
+                    match self.handle.get_feature(&mut buf) {
+                        Ok(()) => {
+                            let mut out = [0u8; 64];
+                            out.copy_from_slice(&buf[1..65]);
+                            return Ok(out);
+                        }
+                        Err(e) => {
+                            last_err = e.clone();
+                            if is_transient_hid_error(&e) && attempt + 1 < backoffs.len() {
+                                thread::sleep(Duration::from_millis(delay));
+                                let _ = self.reconnect();
+                                continue;
+                            }
+                            return Err(e);
+                        }
+                    }
+                }
+                Err(e) => {
+                    last_err = e.clone();
+                    if is_transient_hid_error(&e) && attempt + 1 < backoffs.len() {
+                        thread::sleep(Duration::from_millis(delay));
+                        let _ = self.reconnect();
+                        continue;
+                    }
+                    return Err(e);
+                }
+            }
+        }
+        Err(last_err)
+    }
+
+    fn send_packet_resilient(&mut self, pkt: &[u8; 65], settle_ms: u64) -> Result<(), String> {
+        let backoffs = [80u64, 150, 240, 360, 500];
+        let mut last_err = String::new();
+        for (attempt, &delay) in backoffs.iter().enumerate() {
+            match self.handle.set_feature(pkt) {
+                Ok(()) => {
+                    if settle_ms > 0 {
+                        thread::sleep(Duration::from_millis(settle_ms));
+                    }
+                    return Ok(());
+                }
+                Err(e) => {
+                    last_err = e.clone();
+                    if is_transient_hid_error(&e) && attempt + 1 < backoffs.len() {
+                        thread::sleep(Duration::from_millis(delay));
+                        let _ = self.reconnect();
+                        continue;
+                    }
+                    return Err(e);
+                }
+            }
+        }
+        Err(last_err)
+    }
+
+    pub fn read_status(&mut self) -> Result<AkkoStatus, String> {
         let usb_ver = self.query_echo(cmd::GET_USB_VERSION, &[])?;
         let (device_id, fw_usb) = decode_usb_version(&usb_ver);
         let rev = self.query_echo(cmd::GET_REV, &[])?;
@@ -572,40 +673,36 @@ impl AkkoDriver {
         })
     }
 
-    pub fn set_led(&self, params: &AkkoLedParams) -> Result<AkkoStatus, String> {
+    /// Write-only LED setter with resilient backoff (avoids hammering MCU with immediate GETs).
+    pub fn set_led_fast(&mut self, params: &AkkoLedParams) -> Result<(), String> {
         let pkt = encode_led_params(params, false);
-        self.send_packet(&pkt, 60)?;
-        self.read_status()
+        self.send_packet_resilient(&pkt, 35)
     }
 
-    pub fn set_side_led(&self, params: &AkkoLedParams) -> Result<AkkoStatus, String> {
+    pub fn set_side_led_fast(&mut self, params: &AkkoLedParams) -> Result<(), String> {
         let pkt = encode_led_params(params, true);
-        self.send_packet(&pkt, 60)?;
-        self.read_status()
+        self.send_packet_resilient(&pkt, 35)
     }
 
-    pub fn set_profile(&self, profile: u8) -> Result<AkkoStatus, String> {
+    pub fn set_profile_fast(&mut self, profile: u8) -> Result<(), String> {
         if profile > MAX_PROFILE {
             return Err(format!("配置编号超出范围 (0-{MAX_PROFILE})"));
         }
         let pkt = build_feature_packet(cmd::SET_PROFILE, &[profile], ChecksumType::Bit7);
-        self.send_packet(&pkt, 80)?;
-        self.read_status()
+        self.send_packet_resilient(&pkt, 60)
     }
 
-    pub fn set_debounce(&self, debounce_ms: u8) -> Result<AkkoStatus, String> {
+    pub fn set_debounce_fast(&mut self, debounce_ms: u8) -> Result<(), String> {
         let pkt = build_feature_packet(cmd::SET_DEBOUNCE, &[debounce_ms.min(50)], ChecksumType::Bit7);
-        self.send_packet(&pkt, 60)?;
-        self.read_status()
+        self.send_packet_resilient(&pkt, 40)
     }
 
-    pub fn set_sleep(&self, sleep: &AkkoSleepTimes) -> Result<AkkoStatus, String> {
+    pub fn set_sleep_fast(&mut self, sleep: &AkkoSleepTimes) -> Result<(), String> {
         let pkt = encode_sleep_times(sleep);
-        self.send_packet(&pkt, 80)?;
-        self.read_status()
+        self.send_packet_resilient(&pkt, 60)
     }
 
-    pub fn read_keymap(&self, profile: u8) -> Result<Vec<KeyBinding>, String> {
+    pub fn read_keymap(&mut self, profile: u8) -> Result<Vec<KeyBinding>, String> {
         if profile > MAX_PROFILE {
             return Err(format!("配置编号超出范围 (0-{MAX_PROFILE})"));
         }
@@ -617,7 +714,7 @@ impl AkkoDriver {
     }
 
     pub fn set_key(
-        &self,
+        &mut self,
         profile: u8,
         key_index: u8,
         layer: u8,
@@ -625,10 +722,10 @@ impl AkkoDriver {
     ) -> Result<(), String> {
         let enabled = raw != [0, 0, 0, 0];
         let pkt = encode_set_keymatrix(profile, key_index, layer, enabled, raw)?;
-        self.send_packet(&pkt, 60)
+        self.send_packet_resilient(&pkt, 60)
     }
 
-    pub fn read_fn_layer(&self, fn_sys: u8, profile: u8) -> Result<Vec<KeyBinding>, String> {
+    pub fn read_fn_layer(&mut self, fn_sys: u8, profile: u8) -> Result<Vec<KeyBinding>, String> {
         if fn_sys > 1 || profile > MAX_PROFILE {
             return Err("Fn 层参数超出范围".to_string());
         }
@@ -640,17 +737,17 @@ impl AkkoDriver {
     }
 
     pub fn set_fn_key(
-        &self,
+        &mut self,
         fn_sys: u8,
         profile: u8,
         key_index: u8,
         raw: [u8; 4],
     ) -> Result<(), String> {
         let pkt = encode_set_fn(fn_sys, profile, key_index, raw)?;
-        self.send_packet(&pkt, 60)
+        self.send_packet_resilient(&pkt, 60)
     }
 
-    pub fn read_userpic(&self, slot: u8) -> Result<Vec<RgbColor>, String> {
+    pub fn read_userpic(&mut self, slot: u8) -> Result<Vec<RgbColor>, String> {
         if slot > 3 {
             return Err("自定义灯光槽位只支持 0-3".to_string());
         }
@@ -661,15 +758,15 @@ impl AkkoDriver {
         Ok(decode_userpic_pages(&pages))
     }
 
-    pub fn set_userpic(&self, slot: u8, colors: &[RgbColor]) -> Result<(), String> {
+    pub fn set_userpic(&mut self, slot: u8, colors: &[RgbColor]) -> Result<(), String> {
         let packets = encode_userpic_pages(slot, colors)?;
         for pkt in &packets {
-            self.send_packet(pkt, 35)?;
+            self.send_packet_resilient(pkt, 40)?;
         }
         Ok(())
     }
 
-    pub fn read_macro(&self, index: u8) -> Result<MacroDefinition, String> {
+    pub fn read_macro(&mut self, index: u8) -> Result<MacroDefinition, String> {
         if index > MAX_MACRO_INDEX {
             return Err(format!("宏槽位限制在 0-{MAX_MACRO_INDEX}"));
         }
@@ -681,10 +778,10 @@ impl AkkoDriver {
         Ok(decode_macro_bytes(index, &raw))
     }
 
-    pub fn set_macro(&self, def: &MacroDefinition) -> Result<(), String> {
+    pub fn set_macro(&mut self, def: &MacroDefinition) -> Result<(), String> {
         let packets = encode_macro_chunks(def)?;
         for pkt in &packets {
-            self.send_packet(pkt, 45)?;
+            self.send_packet_resilient(pkt, 45)?;
         }
         Ok(())
     }
@@ -773,5 +870,12 @@ mod tests {
         assert_eq!(decoded.len(), KEY_COUNT_SLOTS);
         assert_eq!(decoded[0].b2, 0x29);
         assert_eq!(decoded[1].b2, 0x35);
+    }
+
+    #[test]
+    fn detects_transient_usb_stall_errors() {
+        assert!(is_transient_hid_error("HidD_SetFeature 失败 (错误码 31)"));
+        assert!(is_transient_hid_error("HidD_GetFeature 失败 (错误码 121)"));
+        assert!(!is_transient_hid_error("参数超出范围"));
     }
 }

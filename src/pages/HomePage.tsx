@@ -22,7 +22,7 @@ export function HomePage({
   const kb = overview.keyboard;
   const mouse = overview.mouse;
   const kbEffect = kb ? AKKO_LED_EFFECTS.find((e) => e.id === kb.led.mode)?.name ?? `模式 ${kb.led.mode}` : "—";
-  const kbHex = kb ? rgbToHex(kb.led.r, kb.led.g, kb.led.b) : "#6750a4";
+  const kbHex = kb ? rgbToHex(kb.led.r, kb.led.g, kb.led.b) : "var(--md-primary)";
   const activeStage = mouse?.settings?.stages.find((s) => s.slot === mouse.settings?.activeSlot);
   const batteryText = mouse?.battery
     ? mouse.battery.state === "Charging"
@@ -37,10 +37,10 @@ export function HomePage({
       <div className="page-header">
         <div>
           <h1 className="page-title">外设总览</h1>
-          <p className="page-subtitle">统一管理 Akko 5108B 键盘与 HECATE G3M PRO 鼠标，替代臃肿官方驱动。</p>
+          <p className="page-subtitle">统一管理 Akko 5108B 键盘与 HECATE G3M PRO 鼠标，原生 HID 直连。</p>
         </div>
-        <button type="button" className="btn btn-tonal" onClick={onRefresh} disabled={busy}>
-          <RefreshCw size={16} />
+        <button type="button" className="btn btn-text" onClick={onRefresh} disabled={busy}>
+          <RefreshCw size={15} />
           刷新设备
         </button>
       </div>
@@ -50,19 +50,19 @@ export function HomePage({
           <div>
             <h2 className="section-title">我的设备</h2>
             <p className="caption" style={{ margin: "3px 0 0" }}>
-              通过原生 Windows HID 直连，无需后台服务或管理员权限。
+              无需后台服务或管理员权限，直接读写设备配置区。
             </p>
           </div>
 
-          {/* Akko 5108B Card */}
-          <div className="device-card">
+          {/* Akko 5108B */}
+          <div className="device-item">
             <div className="device-card-head">
               <div style={{ display: "flex", alignItems: "center", gap: 12, minWidth: 0 }}>
                 <div className="device-icon-box">
-                  <Keyboard size={22} />
+                  <Keyboard size={20} />
                 </div>
                 <div style={{ minWidth: 0 }}>
-                  <div style={{ fontWeight: 700, fontSize: 15 }}>Akko 5108B</div>
+                  <div style={{ fontWeight: 600, fontSize: 15 }}>Akko 5108B</div>
                   <div className="caption">
                     {kb?.connected
                       ? `${kb.connectionType} · ${kb.protocolFamily} · ${kb.firmwareVersion || "v3"}`
@@ -90,7 +90,7 @@ export function HomePage({
                         height: 10,
                         borderRadius: 999,
                         background: kb.led.dazzle ? "linear-gradient(135deg,#ff5f6d,#ffc371,#47cacc)" : kbHex,
-                        border: "1px solid var(--md-card-outline)",
+                        boxShadow: "inset 0 0 0 1px rgba(128,128,128,0.28)",
                       }}
                     />
                     {kbEffect}
@@ -113,20 +113,20 @@ export function HomePage({
                 className="btn btn-text btn-sm"
                 onClick={() => onNavigate("keyboard")}
               >
-                进入配置 <ChevronRight size={16} />
+                进入配置 <ChevronRight size={15} />
               </button>
             </div>
           </div>
 
-          {/* HECATE G3M PRO Card */}
-          <div className="device-card">
+          {/* HECATE G3M PRO */}
+          <div className="device-item">
             <div className="device-card-head">
               <div style={{ display: "flex", alignItems: "center", gap: 12, minWidth: 0 }}>
                 <div className="device-icon-box">
-                  <Mouse size={22} />
+                  <Mouse size={20} />
                 </div>
                 <div style={{ minWidth: 0 }}>
-                  <div style={{ fontWeight: 700, fontSize: 15 }}>HECATE G3M PRO</div>
+                  <div style={{ fontWeight: 600, fontSize: 15 }}>HECATE G3M PRO</div>
                   <div className="caption">
                     {mouse?.connected
                       ? `${mouse.connectionType} · 传感器 ID ${mouse.settings?.sensorId ?? "—"}`
@@ -172,8 +172,8 @@ export function HomePage({
                         width: 10,
                         height: 10,
                         borderRadius: 999,
-                        background: activeStage?.color ?? "#6750a4",
-                        border: "1px solid var(--md-card-outline)",
+                        background: activeStage?.color ?? "var(--md-primary)",
+                        boxShadow: "inset 0 0 0 1px rgba(128,128,128,0.28)",
                       }}
                     />
                     {mouse.settings.activeDpi}
@@ -198,7 +198,7 @@ export function HomePage({
                 className="btn btn-text btn-sm"
                 onClick={() => onNavigate("mouse")}
               >
-                进入配置 <ChevronRight size={16} />
+                进入配置 <ChevronRight size={15} />
               </button>
             </div>
           </div>
@@ -226,7 +226,7 @@ export function HomePage({
             {presets.slice(0, 4).map((preset) => (
               <div
                 key={preset.id}
-                className="m3-card-elevated"
+                className="m3-inset"
                 style={{
                   display: "flex",
                   alignItems: "center",

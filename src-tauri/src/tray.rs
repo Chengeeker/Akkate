@@ -1,6 +1,5 @@
 use crate::commands::refresh_devices_internal;
-use crate::protocol::akko::AkkoDriver;
-use crate::protocol::hecate::{G3mProEdit, HecateDriver};
+use crate::protocol::hecate::{edit_resilient, G3mProEdit};
 use crate::state::{AppState, OverviewState};
 use std::thread;
 use tauri::menu::{CheckMenuItemBuilder, MenuBuilder, MenuItemBuilder, SubmenuBuilder};
@@ -147,33 +146,28 @@ fn handle_menu_event<R: Runtime>(app: &AppHandle<R>, id: &str) {
     } else if id == "refresh" {
         let handle = app.clone();
         thread::spawn(move || {
-            let _ = refresh_devices_internal(&handle);
+            let _ = refresh_devices_internal(&handle, false);
         });
     } else if let Some(slot_str) = id.strip_prefix("mouse_stage:") {
         if let Ok(slot) = slot_str.parse::<u8>() {
             let handle = app.clone();
             thread::spawn(move || {
                 let state = handle.state::<AppState>();
+                state.mark_user_activity();
                 let _guard = state.hecate_lock.lock().unwrap();
-                if let Ok(driver) = HecateDriver::open() {
-                    let _ = driver.apply_edit_and_verify(&G3mProEdit::ActiveStage { slot });
-                }
+                let _ = edit_resilient(&[G3mProEdit::ActiveStage { slot }]);
                 drop(_guard);
-                let _ = refresh_devices_internal(&handle);
+                let _ = refresh_devices_internal(&handle, false);
             });
         }
     } else if let Some(prof_str) = id.strip_prefix("kb_profile:") {
         if let Ok(profile) = prof_str.parse::<u8>() {
-            let handle = app.clone();
-            thread::spawn(move || {
-                let state = handle.state::<AppState>();
-                let _guard = state.akko_lock.lock().unwrap();
-                if let Ok(driver) = AkkoDriver::open() {
-                    let _ = driver.set_profile(profile);
-                }
-                drop(_guard);
-                let _ = refresh_devices_internal(&handle);
-            });
+            let state = app.state::<AppState>();
+            state.mark_user_activity();
+            if let Some(kb) = state.overview.lock().unwrap().keyboard.as_mut() {
+                kb.active_profile = profile.min(3);
+            }
+            state.akko_worker.enqueue_profile(profile.min(3));
         }
     }
 }

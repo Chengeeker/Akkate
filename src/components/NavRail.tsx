@@ -1,11 +1,10 @@
 import {
+  Menu,
   Home,
   Keyboard,
   Mouse,
   SlidersHorizontal,
   Settings,
-  PanelLeftClose,
-  PanelLeftOpen,
 } from "lucide-react";
 import type { NavPage, OverviewState } from "../types";
 
@@ -17,11 +16,10 @@ interface NavRailProps {
   overview: OverviewState;
 }
 
-const ITEMS: Array<{ id: NavPage; label: string; icon: typeof Home }> = [
+const PRIMARY_ITEMS: Array<{ id: NavPage; label: string; icon: typeof Home }> = [
   { id: "home", label: "首页", icon: Home },
   { id: "keyboard", label: "键盘 · 5108B", icon: Keyboard },
   { id: "mouse", label: "鼠标 · G3M", icon: Mouse },
-  { id: "presets", label: "配置方案", icon: SlidersHorizontal },
 ];
 
 export function NavRail({
@@ -37,13 +35,7 @@ export function NavRail({
 
   return (
     <aside className={`nav-pane ${compact ? "compact" : ""}`} aria-label="主导航">
-      <div className="nav-brand-row">
-        {!compact && (
-          <div className="nav-brand">
-            <div className="nav-brand-icon" aria-hidden="true">A</div>
-            <span className="nav-brand-title">Akkate</span>
-          </div>
-        )}
+      <div className="nav-top-row" data-tauri-drag-region>
         <button
           type="button"
           className="btn-icon"
@@ -51,12 +43,12 @@ export function NavRail({
           title={compact ? "展开侧边栏" : "折叠侧边栏"}
           aria-label={compact ? "展开侧边栏" : "折叠侧边栏"}
         >
-          {compact ? <PanelLeftOpen size={18} /> : <PanelLeftClose size={18} />}
+          <Menu size={19} strokeWidth={1.75} />
         </button>
       </div>
 
       <nav className="nav-items">
-        {ITEMS.map((item) => {
+        {PRIMARY_ITEMS.map((item) => {
           const Icon = item.icon;
           const isSelected = active === item.id;
           return (
@@ -69,41 +61,56 @@ export function NavRail({
               aria-current={isSelected ? "page" : undefined}
               aria-label={item.label}
             >
-              <Icon size={20} />
+              <Icon size={19} strokeWidth={1.75} />
               {!compact && <span className="nav-item-label">{item.label}</span>}
             </button>
           );
         })}
+
+        <div className="nav-divider" />
+
+        <button
+          type="button"
+          className={`nav-item ${active === "presets" ? "selected" : ""}`}
+          onClick={() => onSelect("presets")}
+          title={compact ? "配置方案" : undefined}
+          aria-current={active === "presets" ? "page" : undefined}
+          aria-label="配置方案"
+        >
+          <SlidersHorizontal size={19} strokeWidth={1.75} />
+          {!compact && <span className="nav-item-label">配置方案</span>}
+        </button>
       </nav>
 
       <div className="nav-spacer" />
 
       {!compact && (
-        <div className="nav-status-card" aria-label="设备连接摘要">
-          <div className="nav-status-line">
-            <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-              <span className={`status-dot ${kbOk ? "online" : "offline"}`} />
-              5108B
-            </span>
-            <span>{kbOk ? `配置 ${(overview.keyboard?.activeProfile ?? 0) + 1}` : "未连接"}</span>
-          </div>
-          <div className="nav-status-line">
-            <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-              <span className={`status-dot ${mouseOk ? "online" : "offline"}`} />
-              G3M PRO
-            </span>
-            <span>
-              {mouseOk
-                ? mouseBat !== undefined
-                  ? `${mouseBat}%`
-                  : "已连接"
-                : "未连接"}
-            </span>
+        <div className="nav-device-footer" aria-label="当前外设">
+          <span className="nav-device-caption">当前外设</span>
+          <div className="nav-device-pill">
+            <div className="nav-status-line">
+              <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                <span className={`status-dot ${kbOk ? "online" : "offline"}`} />
+                5108B
+              </span>
+              <span>{kbOk ? `配置 ${(overview.keyboard?.activeProfile ?? 0) + 1}` : "未连接"}</span>
+            </div>
+            <div className="nav-status-line">
+              <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                <span className={`status-dot ${mouseOk ? "online" : "offline"}`} />
+                G3M PRO
+              </span>
+              <span>
+                {mouseOk
+                  ? mouseBat !== undefined
+                    ? `${mouseBat}%`
+                    : "已连接"
+                  : "未连接"}
+              </span>
+            </div>
           </div>
         </div>
       )}
-
-      <div className="nav-divider" />
 
       <button
         type="button"
@@ -113,7 +120,7 @@ export function NavRail({
         aria-current={active === "settings" ? "page" : undefined}
         aria-label="设置"
       >
-        <Settings size={20} />
+        <Settings size={19} strokeWidth={1.75} />
         {!compact && <span className="nav-item-label">设置</span>}
       </button>
     </aside>

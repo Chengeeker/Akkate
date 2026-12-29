@@ -518,30 +518,34 @@ impl HecateDriver {
         })
     }
 
-    pub fn apply_edit_and_verify(&self, edit: &G3mProEdit) -> Result<G3mProStatus, String> {
+    pub fn apply_edits_and_verify(&self, edits: &[G3mProEdit]) -> Result<G3mProStatus, String> {
+        if edits.is_empty() {
+            return self.read_status();
+        }
         let planned = self.with_session(|| {
             let (header, index, profile, chunk_len) = self.read_profile_raw()?;
-            let current = decode_header_and_profile(&header, &profile)?;
-            let (updated, runtime) = apply_edit(&profile, &current, edit)?;
-            if updated == profile {
+            let (updated, runtimes) = apply_edits_in_memory(&profile, &header, edits)?;
+            if updated == profile && runtimes.is_empty() {
                 return Ok(None);
             }
-            if let Some((cmd_byte, val)) = runtime {
+            for (cmd_byte, val) in runtimes {
                 let req = encode_report(cmd_byte, 1, 0, &[val])?;
                 self.exchange(&req, true)?;
             }
-            let base_off = (index as u16).saturating_mul(PROFILE_STRIDE as u16);
-            let mut pos = 0usize;
-            while pos < updated.len() {
-                let end = (pos + chunk_len).min(updated.len());
-                let req = encode_report(
-                    write_cmd::PROFILE,
-                    end - pos,
-                    base_off + pos as u16,
-                    &updated[pos..end],
-                )?;
-                self.exchange(&req, true)?;
-                pos = end;
+            if updated != profile {
+                let base_off = (index as u16).saturating_mul(PROFILE_STRIDE as u16);
+                let mut pos = 0usize;
+                while pos < updated.len() {
+                    let end = (pos + chunk_len).min(updated.len());
+                    let req = encode_report(
+                        write_cmd::PROFILE,
+                        end - pos,
+                        base_off + pos as u16,
+                        &updated[pos..end],
+                    )?;
+                    self.exchange(&req, true)?;
+                    pos = end;
+                }
             }
             Ok(Some((index, updated)))
         })?;
@@ -555,6 +559,64 @@ impl HecateDriver {
         }
         self.read_status()
     }
+}
+
+pub type BatchProfileUpdate = ([u8; PROFILE_LEN], Vec<(u8, u8)>);
+
+pub fn apply_edits_in_memory(
+    profile: &[u8; PROFILE_LEN],
+    header: &[u8; HEADER_LEN],
+    edits: &[G3mProEdit],
+) -> Result<BatchProfileUpdate, String> {
+    let mut working = *profile;
+    let mut runtimes = Vec::new();
+    for edit in edits {
+        let current = decode_header_and_profile(header, &working)?;
+        let (next, runtime) = apply_edit(&working, &current, edit)?;
+        working = next;
+        if let Some(rt) = runtime {
+            runtimes.push(rt);
+        }
+    }
+    Ok((working, runtimes))
+}
+
+fn is_retryable_mouse_error(err: &str) -> bool {
+    // Do not retry user validation errors or explicit sleep wakeup prompts.
+    if err.contains("休眠")
+        || err.contains("范围")
+        || err.contains("步进")
+        || err.contains("仅支持")
+        || err.contains("至少需要保留")
+        || err.contains("不能禁用")
+        || err.contains("尚未启用")
+    {
+        return false;
+    }
+    err.contains("超时")
+        || err.contains("未响应")
+        || err.contains("回读校验不一致")
+        || err.contains("未收到")
+        || err.contains("错误码")
+}
+
+pub fn edit_resilient(edits: &[G3mProEdit]) -> Result<G3mProStatus, String> {
+    let mut last_err = String::new();
+    for attempt in 0..3 {
+        let result = HecateDriver::open().and_then(|d| d.apply_edits_and_verify(edits));
+        match result {
+            Ok(status) => return Ok(status),
+            Err(e) => {
+                last_err = e.clone();
+                if attempt < 2 && is_retryable_mouse_error(&e) {
+                    thread::sleep(Duration::from_millis(180 * (attempt as u64 + 1)));
+                    continue;
+                }
+                return Err(e);
+            }
+        }
+    }
+    Err(last_err)
 }
 
 #[cfg(test)]
@@ -636,5 +698,21 @@ mod tests {
         let dis = decode_battery(&[72, 0], false).unwrap();
         assert_eq!(dis.percent, 72);
         assert_eq!(dis.state, "Discharging");
+    }
+
+    #[test]
+    fn batch_edits_apply_in_single_profile_mutation() {
+        let hdr = live_header();
+        let prof = live_profile();
+        let edits = [
+            G3mProEdit::PollingRate { rate: 500 },
+            G3mProEdit::Debounce { milliseconds: 4 },
+            G3mProEdit::ActiveStage { slot: 3 },
+        ];
+        let (updated, runtimes) = apply_edits_in_memory(&prof, &hdr, &edits).unwrap();
+        assert_eq!(updated[RATE_OFFSET], 2);
+        assert_eq!(updated[DEBOUNCE_OFFSET], 0);
+        assert_eq!(updated[ACTIVE_STAGE_OFFSET], 3);
+        assert_eq!(runtimes.len(), 2);
     }
 }

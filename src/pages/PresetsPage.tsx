@@ -88,6 +88,9 @@ export function PresetsPage({
       await onSaveSettings({
         ...settings,
         theme: parsed.theme ?? settings.theme,
+        palette: parsed.palette ?? settings.palette,
+        customSeedHex: parsed.customSeedHex ?? settings.customSeedHex,
+        fontScale: parsed.fontScale ?? settings.fontScale,
         presets: parsed.presets,
       });
       onNotify("配置备份已导入");
@@ -144,7 +147,7 @@ export function PresetsPage({
           {settings.presets.map((preset) => (
             <div
               key={preset.id}
-              className="m3-card-elevated"
+              className="m3-inset"
               style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}
             >
               <div>

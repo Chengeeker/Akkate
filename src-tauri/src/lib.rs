@@ -3,6 +3,7 @@ mod hid;
 mod protocol;
 mod state;
 mod tray;
+mod worker;
 
 use state::AppState;
 use std::fs;
@@ -117,7 +118,7 @@ pub fn run() {
                     .inner_size(1140.0, 760.0)
                     .min_inner_size(760.0, 560.0)
                     .center()
-                    .decorations(true)
+                    .decorations(false)
                     .data_directory(webview_dir)
                     .visible(!start_minimized);
 
@@ -138,9 +139,12 @@ pub fn run() {
                 eprintln!("系统托盘初始化失败（不影响主窗口使用）: {err}");
             }
 
+            // Start the single-owner coalescing HID worker for Akko 5108B.
+            handle.state::<AppState>().akko_worker.spawn(handle.clone());
+
             let poll_handle = handle.clone();
             thread::spawn(move || loop {
-                let _ = commands::refresh_devices_internal(&poll_handle);
+                let _ = commands::refresh_devices_internal(&poll_handle, true);
                 let interval = {
                     let state = poll_handle.state::<AppState>();
                     let sec = state.settings.lock().unwrap().poll_interval_sec;

@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useState } from "react";
 import { api } from "./api/bridge";
 import { NavRail } from "./components/NavRail";
+import { TitleBar } from "./components/TitleBar";
 import { HomePage } from "./pages/HomePage";
 import { KeyboardPage } from "./pages/KeyboardPage";
 import { MousePage } from "./pages/MousePage";
 import { PresetsPage } from "./pages/PresetsPage";
 import { SettingsPage } from "./pages/SettingsPage";
+import { applyThemePalette } from "./styles/palettes";
 import type {
   AkkoStatus,
   AppSettings,
@@ -17,6 +19,9 @@ import type {
 
 const DEFAULT_SETTINGS: AppSettings = {
   theme: "system",
+  palette: "sage",
+  customSeedHex: "#3E6837",
+  fontScale: 100,
   minimizeToTray: true,
   pollIntervalSec: 15,
   autostart: false,
@@ -53,16 +58,23 @@ export default function App() {
     return () => window.removeEventListener("resize", onResize);
   }, []);
 
-  // Theme sync
+  // Theme mode, Hinge M3 palette, and font scale sync
   useEffect(() => {
     const apply = () => {
-      const resolved =
+      const resolved: "light" | "dark" =
         settings.theme === "system"
           ? window.matchMedia("(prefers-color-scheme: dark)").matches
             ? "dark"
             : "light"
           : settings.theme;
       document.documentElement.setAttribute("data-theme", resolved);
+      applyThemePalette(
+        settings.palette || "sage",
+        settings.customSeedHex || "#3E6837",
+        resolved
+      );
+      const scale = Math.max(85, Math.min(130, Number(settings.fontScale) || 100)) / 100;
+      document.documentElement.style.setProperty("--app-font-scale", String(scale));
     };
     apply();
     if (settings.theme === "system") {
@@ -70,18 +82,35 @@ export default function App() {
       mq.addEventListener("change", apply);
       return () => mq.removeEventListener("change", apply);
     }
-  }, [settings.theme]);
+  }, [settings.theme, settings.palette, settings.customSeedHex, settings.fontScale]);
 
   // Initial load + background event subscription
   useEffect(() => {
-    api.getSettings().then(setSettings).catch(() => {});
+    api
+      .getSettings()
+      .then((s) =>
+        setSettings({
+          ...DEFAULT_SETTINGS,
+          ...s,
+          palette: s.palette || "sage",
+          customSeedHex: s.customSeedHex || "#3E6837",
+          fontScale: s.fontScale || 100,
+        })
+      )
+      .catch(() => {});
     api.getOverview().then(setOverview).catch((e) => notify(String(e), true));
-    let unlisten: (() => void) | undefined;
+
+    let unlistenDevices: (() => void) | undefined;
+    let unlistenErrors: (() => void) | undefined;
     api.onDevicesUpdated((next) => setOverview(next)).then((fn) => {
-      unlisten = fn;
+      unlistenDevices = fn;
+    });
+    api.onDeviceError((payload) => notify(payload.message, true)).then((fn) => {
+      unlistenErrors = fn;
     });
     return () => {
-      unlisten?.();
+      unlistenDevices?.();
+      unlistenErrors?.();
     };
   }, [notify]);
 
@@ -120,9 +149,13 @@ export default function App() {
 
   const handleSaveSettings = useCallback(
     async (next: AppSettings) => {
+      setSettings(next);
       try {
         const saved = await api.updateSettings(next);
-        setSettings(saved);
+        setSettings({
+          ...DEFAULT_SETTINGS,
+          ...saved,
+        });
       } catch (e) {
         notify(String(e), true);
       }
@@ -158,53 +191,56 @@ export default function App() {
         overview={overview}
       />
 
-      <main className="workspace-surface">
-        <div className="workspace-scroll">
-          {page === "home" && (
-            <HomePage
-              overview={overview}
-              presets={settings.presets}
-              busy={busy}
-              onRefresh={handleRefresh}
-              onNavigate={setPage}
-              onApplyPreset={handleApplyPreset}
-            />
-          )}
-          {page === "keyboard" && (
-            <KeyboardPage
-              status={overview.keyboard}
-              busy={busy}
-              onStatusUpdate={handleKeyboardUpdate}
-              onNotify={notify}
-            />
-          )}
-          {page === "mouse" && (
-            <MousePage
-              status={overview.mouse}
-              busy={busy}
-              onEdit={handleMouseEdit}
-            />
-          )}
-          {page === "presets" && (
-            <PresetsPage
-              settings={settings}
-              overview={overview}
-              busy={busy}
-              onSaveSettings={handleSaveSettings}
-              onApplyPreset={handleApplyPreset}
-              onNotify={notify}
-            />
-          )}
-          {page === "settings" && (
-            <SettingsPage
-              settings={settings}
-              overview={overview}
-              onSaveSettings={handleSaveSettings}
-              onNotify={notify}
-            />
-          )}
-        </div>
-      </main>
+      <div className="app-right">
+        <TitleBar />
+        <main className="workspace-surface">
+          <div className="workspace-scroll">
+            {page === "home" && (
+              <HomePage
+                overview={overview}
+                presets={settings.presets}
+                busy={busy}
+                onRefresh={handleRefresh}
+                onNavigate={setPage}
+                onApplyPreset={handleApplyPreset}
+              />
+            )}
+            {page === "keyboard" && (
+              <KeyboardPage
+                status={overview.keyboard}
+                busy={busy}
+                onStatusUpdate={handleKeyboardUpdate}
+                onNotify={notify}
+              />
+            )}
+            {page === "mouse" && (
+              <MousePage
+                status={overview.mouse}
+                busy={busy}
+                onEdit={handleMouseEdit}
+              />
+            )}
+            {page === "presets" && (
+              <PresetsPage
+                settings={settings}
+                overview={overview}
+                busy={busy}
+                onSaveSettings={handleSaveSettings}
+                onApplyPreset={handleApplyPreset}
+                onNotify={notify}
+              />
+            )}
+            {page === "settings" && (
+              <SettingsPage
+                settings={settings}
+                overview={overview}
+                onSaveSettings={handleSaveSettings}
+                onNotify={notify}
+              />
+            )}
+          </div>
+        </main>
+      </div>
 
       {toast && (
         <div
