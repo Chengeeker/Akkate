@@ -94,17 +94,6 @@ impl AudioVizController {
             let stream_config: cpal::StreamConfig = supported.into();
 
             let ring = Arc::new(Mutex::new(Vec::<f32>::with_capacity(2048)));
-            let ring_cb = ring.clone();
-
-            let push_samples = move |mono_iter: &mut dyn Iterator<Item = f32>| {
-                if let Ok(mut buf) = ring_cb.try_lock() {
-                    buf.extend(mono_iter);
-                    if buf.len() > 2048 {
-                        let drop_n = buf.len() - 2048;
-                        buf.drain(0..drop_n);
-                    }
-                }
-            };
 
             let stream_res = match sample_format {
                 SampleFormat::F32 => {
@@ -172,12 +161,10 @@ impl AudioVizController {
                     )
                 }
                 _ => {
-                    let _ = push_samples;
                     shared_running.store(false, Ordering::SeqCst);
                     return;
                 }
             };
-            let _ = push_samples;
 
             let Ok(stream) = stream_res else {
                 shared_running.store(false, Ordering::SeqCst);
@@ -190,16 +177,14 @@ impl AudioVizController {
 
             // 32 log-spaced target frequencies (60 Hz .. 10 kHz) using lightweight Goertzel filterbank.
             let win_len = 512usize;
-            let mut freqs = [0f32; 32];
             let mut coeffs = [0f32; 32];
             let f_min = 60.0f32;
             let f_max = 10_000.0f32.min(sample_rate * 0.45);
-            for i in 0..32 {
+            for (i, slot) in coeffs.iter_mut().enumerate() {
                 let ratio = i as f32 / 31.0;
                 let f = f_min * (f_max / f_min).powf(ratio);
-                freqs[i] = f;
                 let omega = 2.0 * PI * f / sample_rate;
-                coeffs[i] = 2.0 * omega.cos();
+                *slot = 2.0 * omega.cos();
             }
 
             let mut smooth = [0.0f32; 32];
@@ -242,7 +227,8 @@ impl AudioVizController {
                     }
 
                     let state = app.state::<AppState>();
-                    if let Ok(_guard) = state.akko_lock.try_lock() {
+                    let try_res = state.akko_lock.try_lock();
+                    if let Ok(_guard) = try_res {
                         if driver.is_none() {
                             driver = AkkoDriver::open().ok();
                         }
