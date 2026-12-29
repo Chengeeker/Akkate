@@ -160,8 +160,28 @@ export interface G3mButtonSlot {
   slot: number;
   name: string;
   raw: [number, number, number];
-  kind: "empty" | "mouse" | "dpi_cycle" | "keyboard" | "unknown" | string;
+  defaultRaw: [number, number, number];
+  isCustom: boolean;
+  kind: "empty" | "mouse" | "dpi_cycle" | "dpi" | "fire" | "keyboard" | "macro" | "unknown" | string;
   label: string;
+}
+
+export interface G3mButtonsResponse {
+  slots: G3mButtonSlot[];
+  importedFromOfficial: boolean;
+}
+
+export interface G3mMacroEvent {
+  kind: "key" | "modifier" | "mouse";
+  code: number;
+  isDown: boolean;
+  delayMs: number;
+}
+
+export interface G3mMacro {
+  id: string;
+  name: string;
+  events: G3mMacroEvent[];
 }
 
 export interface SystemMouseSettings {

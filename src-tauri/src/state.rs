@@ -1,8 +1,9 @@
 use crate::audio_viz::AudioVizController;
 use crate::protocol::akko::{AkkoLedParams, AkkoStatus};
-use crate::protocol::hecate::G3mProStatus;
+use crate::protocol::hecate::{G3mMacro, G3mProStatus};
 use crate::worker::AkkoWorker;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -56,6 +57,12 @@ pub struct AppSettings {
     pub poll_interval_sec: u32,
     pub autostart: bool,
     pub presets: Vec<QuickPreset>,
+    #[serde(default)]
+    pub g3m_buttons: HashMap<u8, [u8; 3]>,
+    #[serde(default)]
+    pub g3m_buttons_initialized: bool,
+    #[serde(default)]
+    pub g3m_macros: Vec<G3mMacro>,
 }
 
 impl Default for AppSettings {
@@ -69,6 +76,9 @@ impl Default for AppSettings {
             poll_interval_sec: 15,
             autostart: false,
             presets: default_presets(),
+            g3m_buttons: HashMap::new(),
+            g3m_buttons_initialized: false,
+            g3m_macros: Vec::new(),
         }
     }
 }

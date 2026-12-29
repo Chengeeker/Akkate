@@ -64,6 +64,7 @@ export function KeyboardMatrix108({
           const left = Math.round(key.x * unit);
           const top = Math.round(key.y * unit);
           const color = keyColors?.[key.index];
+          const isLit = Boolean(color && (color.r > 0 || color.g > 0 || color.b > 0));
           const isSelected = selectedIndex === key.index;
           const rawSub = subtitleMap?.[key.index];
 
@@ -76,28 +77,29 @@ export function KeyboardMatrix108({
             }
           }
 
-          const bgStyle = color
-            ? {
-                backgroundColor: rgbToHex(color.r, color.g, color.b),
-                color:
-                  color.r * 0.299 + color.g * 0.587 + color.b * 0.114 > 140
-                    ? "#1d1b20"
-                    : "#f5eff7",
-              }
-            : undefined;
+          const rgbClass = keyColors
+            ? isLit
+              ? "keycap-rgb-lit"
+              : "keycap-rgb-off"
+            : "";
+
+          const ledStyle =
+            keyColors && isLit && color
+              ? ({ "--key-led": rgbToHex(color.r, color.g, color.b) } as React.CSSProperties)
+              : undefined;
 
           return (
             <button
               key={key.index}
               type="button"
-              className={`keycap ${showSub ? "remapped" : ""} ${isSelected ? "selected" : ""}`}
+              className={`keycap ${rgbClass} ${showSub ? "remapped" : ""} ${isSelected ? "selected" : ""}`}
               style={{
                 left,
                 top,
                 width: w,
                 height: h,
                 fontSize: labelFontSize,
-                ...bgStyle,
+                ...ledStyle,
               }}
               onPointerDown={
                 paintMode
@@ -115,7 +117,7 @@ export function KeyboardMatrix108({
                   : undefined
               }
               onClick={paintMode ? undefined : () => onSelectKey(key.index)}
-              title={`${key.label} (索引 ${key.index})${showSub && rawSub ? ` · ${rawSub}` : ""}`}
+              title={`${key.label} (索引 ${key.index})${showSub && rawSub ? ` · ${rawSub}` : ""}${keyColors ? (isLit && color ? ` · LED ${rgbToHex(color.r, color.g, color.b)}` : " · LED 已熄灭") : ""}`}
               aria-label={`按键 ${key.label}${showSub && rawSub ? `，当前绑定 ${rawSub}` : ""}`}
               aria-pressed={isSelected}
             >
@@ -127,6 +129,7 @@ export function KeyboardMatrix108({
                   justifyContent: "center",
                   gap: 2,
                   maxWidth: "100%",
+                  paddingBottom: keyColors ? 4 : 0,
                 }}
               >
                 <span style={{ lineHeight: 1.05 }}>{key.label}</span>
@@ -136,6 +139,7 @@ export function KeyboardMatrix108({
                   </span>
                 )}
               </span>
+              {keyColors && <span className="keycap-led-bar" aria-hidden="true" />}
             </button>
           );
         })}

@@ -3,7 +3,7 @@ name = "akkate"
 version = "1.0.0"
 description = "Lightweight M3 peripheral driver for Akko 5108B and HECATE G3M PRO"
 authors = ["Chengeeker"]
-license = "MIT"
+license-file = "../LICENSE"
 edition = "2021"
 
 [lib]

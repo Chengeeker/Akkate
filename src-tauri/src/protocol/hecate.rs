@@ -1,5 +1,8 @@
 use crate::hid::{enumerate_hid_devices, HidDeviceInfo, IoHidHandle};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::fs;
+use std::path::PathBuf;
 use std::thread;
 use std::time::Duration;
 
@@ -25,9 +28,12 @@ pub mod write_cmd {
     pub const PROFILE: u8 = 0x06;
     pub const KEY_MAPPING_PERSISTENT: u8 = 0x09;
     pub const KEY_MAPPING_LIVE: u8 = 0x0B;
+    pub const MACRO: u8 = 0x15;
     pub const ACTIVE_STAGE: u8 = 0x28;
     pub const POLLING_RATE: u8 = 0x29;
 }
+
+pub const MAX_G3M_MACRO_EVENTS: usize = 250;
 
 const DATA_OFFSET: usize = 7;
 const MAX_CHUNK_LEN: usize = G3M_PRO_REPORT_LEN - DATA_OFFSET; // 56
@@ -101,11 +107,63 @@ pub struct G3mProStatus {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+pub struct G3mMacroEvent {
+    pub kind: String, // "key" | "modifier" | "mouse"
+    pub code: u8,
+    pub is_down: bool,
+    pub delay_ms: u16,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct G3mMacro {
+    pub id: String,
+    pub name: String,
+    pub events: Vec<G3mMacroEvent>,
+}
+
+pub fn encode_g3m_macros(macros: &[G3mMacro], max_bytes: usize) -> Result<Vec<u8>, String> {
+    let mut out = Vec::new();
+    for m in macros {
+        if m.events.len() > MAX_G3M_MACRO_EVENTS {
+            return Err(format!(
+                "宏「{}」步数 ({}) 超出 G3M PRO 硬件上限 ({MAX_G3M_MACRO_EVENTS})",
+                m.name,
+                m.events.len()
+            ));
+        }
+        let count = (m.events.len() as u16).to_le_bytes();
+        out.extend_from_slice(&[count[0], count[1], 0x00, 0x00]);
+        for ev in &m.events {
+            let type_byte: u8 = match ev.kind.as_str() {
+                "mouse" => 0x01,
+                "modifier" => 0x09,
+                "key" => 0x0A,
+                other => return Err(format!("不支持的宏事件类型: {other}")),
+            };
+            let delay = ev.delay_ms.to_le_bytes();
+            let flag = (type_byte & 0x7F) | if ev.is_down { 0x80 } else { 0x00 };
+            out.extend_from_slice(&[delay[0], delay[1], flag, ev.code]);
+        }
+    }
+    if out.len() > max_bytes {
+        return Err(format!(
+            "宏总容量 ({} 字节) 超出 G3M PRO 板载上限 ({max_bytes} 字节)",
+            out.len()
+        ));
+    }
+    Ok(out)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct G3mButtonSlot {
     pub slot: u8,
     pub name: String,
     pub raw: [u8; 3],
-    pub kind: String, // "empty" | "mouse" | "dpi_cycle" | "keyboard" | "unknown"
+    pub default_raw: [u8; 3],
+    pub is_custom: bool,
+    pub kind: String, // "empty" | "mouse" | "dpi_cycle" | "dpi" | "fire" | "keyboard" | "macro" | "unknown"
     pub label: String,
 }
 
@@ -118,9 +176,45 @@ const G3M_SLOT_NAMES: [&str; 6] = [
     "DPI 切换键",
 ];
 
+fn describe_hid_key(code: u8) -> String {
+    match code {
+        0x04..=0x1d => ((b'A' + (code - 0x04)) as char).to_string(),
+        0x1e..=0x26 => ((b'1' + (code - 0x1e)) as char).to_string(),
+        0x27 => "0".to_string(),
+        0x28 => "Enter".to_string(),
+        0x29 => "Esc".to_string(),
+        0x2a => "Backspace".to_string(),
+        0x2b => "Tab".to_string(),
+        0x2c => "Space".to_string(),
+        0x2d => "-".to_string(),
+        0x2e => "=".to_string(),
+        0x2f => "[".to_string(),
+        0x30 => "]".to_string(),
+        0x31 => "\\".to_string(),
+        0x33 => ";".to_string(),
+        0x34 => "'".to_string(),
+        0x35 => "`".to_string(),
+        0x36 => ",".to_string(),
+        0x37 => ".".to_string(),
+        0x38 => "/".to_string(),
+        0x3a..=0x45 => format!("F{}", code - 0x3a + 1),
+        0x49 => "Insert".to_string(),
+        0x4a => "Home".to_string(),
+        0x4b => "PgUp".to_string(),
+        0x4c => "Delete".to_string(),
+        0x4d => "End".to_string(),
+        0x4e => "PgDn".to_string(),
+        0x4f => "→".to_string(),
+        0x50 => "←".to_string(),
+        0x51 => "↓".to_string(),
+        0x52 => "↑".to_string(),
+        c => format!("HID 0x{c:02X}"),
+    }
+}
+
 pub fn describe_g3m_key_action(raw: [u8; 3]) -> (String, String) {
     match raw[0] {
-        0x00 => ("empty".to_string(), "未分配".to_string()),
+        0x00 => ("empty".to_string(), "已禁用 / 未分配".to_string()),
         0x10 => {
             let label = match raw[1] {
                 0x01 => "鼠标左键",
@@ -132,44 +226,66 @@ pub fn describe_g3m_key_action(raw: [u8; 3]) -> (String, String) {
             };
             ("mouse".to_string(), label.to_string())
         }
-        0x13 if raw[1] == 0x03 && raw[2] == 0x00 => ("dpi_cycle".to_string(), "DPI 循环".to_string()),
+        0x13 => match raw[1] {
+            0x01 => ("dpi".to_string(), "DPI +".to_string()),
+            0x02 => ("dpi".to_string(), "DPI -".to_string()),
+            0x03 if raw[2] == 0x00 => ("dpi_cycle".to_string(), "DPI 循环".to_string()),
+            _ => ("dpi".to_string(), format!("DPI 功能 (0x{:02X})", raw[1])),
+        },
+        0x16 => (
+            "fire".to_string(),
+            format!("火力键 ({}ms × {}发)", raw[1], raw[2]),
+        ),
         0x20 => {
             let mut mods = Vec::new();
-            if raw[1] & 0x01 != 0 {
+            if raw[1] & 0x11 != 0 {
                 mods.push("Ctrl");
             }
-            if raw[1] & 0x02 != 0 {
+            if raw[1] & 0x22 != 0 {
                 mods.push("Shift");
             }
-            if raw[1] & 0x04 != 0 {
+            if raw[1] & 0x44 != 0 {
                 mods.push("Alt");
             }
-            if raw[1] & 0x08 != 0 {
+            if raw[1] & 0x88 != 0 {
                 mods.push("Win");
             }
-            let key_label = match raw[2] {
-                0x04..=0x1d => ((b'A' + (raw[2] - 0x04)) as char).to_string(),
-                0x1e..=0x26 => ((b'1' + (raw[2] - 0x1e)) as char).to_string(),
-                0x27 => "0".to_string(),
-                0x28 => "Enter".to_string(),
-                0x29 => "Esc".to_string(),
-                0x2a => "Backspace".to_string(),
-                0x2b => "Tab".to_string(),
-                0x2c => "Space".to_string(),
-                0x3a..=0x45 => format!("F{}", raw[2] - 0x3a + 1),
-                0x4f => "→".to_string(),
-                0x50 => "←".to_string(),
-                0x51 => "↓".to_string(),
-                0x52 => "↑".to_string(),
-                c => format!("HID 0x{c:02X}"),
-            };
+            let key_label = describe_hid_key(raw[2]);
             let full = if mods.is_empty() {
                 key_label
             } else {
-                format!("{}+{key_label}", mods.join("+"))
+                let combo = format!("{}+{key_label}", mods.join("+"));
+                let alias = match combo.as_str() {
+                    "Ctrl+C" => Some("复制"),
+                    "Ctrl+V" => Some("粘贴"),
+                    "Ctrl+X" => Some("剪切"),
+                    "Ctrl+Z" => Some("撤销"),
+                    "Ctrl+S" => Some("保存"),
+                    "Ctrl+A" => Some("全选"),
+                    "Ctrl+F" => Some("查找"),
+                    "Ctrl+O" => Some("打开"),
+                    "Ctrl+N" => Some("新建"),
+                    _ => None,
+                };
+                match alias {
+                    Some(name) => format!("{combo} ({name})"),
+                    None => combo,
+                }
             };
             ("keyboard".to_string(), full)
         }
+        0x70 => (
+            "macro".to_string(),
+            format!("宏 #{} (×{}次)", raw[1] + 1, raw[2].max(1)),
+        ),
+        0x71 => (
+            "macro".to_string(),
+            if raw[2] == 0 {
+                format!("宏 #{} (按住循环)", raw[1] + 1)
+            } else {
+                format!("宏 #{} (开关循环)", raw[1] + 1)
+            },
+        ),
         _ => (
             "unknown".to_string(),
             format!("未知 ({:02X} {:02X} {:02X})", raw[0], raw[1], raw[2]),
@@ -641,11 +757,6 @@ impl HecateDriver {
         self.read_status()
     }
 
-    pub fn read_buttons(&self) -> Result<Vec<G3mButtonSlot>, String> {
-        let (_slots_count, _chunk, table) = self.with_session(|| self.read_keymap_raw())?;
-        Ok(parse_button_slots(&table))
-    }
-
     fn read_keymap_raw(&self) -> Result<(usize, usize, Vec<u8>), String> {
         let hdr_vec = self.read_chunks(read_cmd::HEADER, HEADER_LEN, 0, HEADER_CHUNK)?;
         let mut header = [0u8; HEADER_LEN];
@@ -655,8 +766,16 @@ impl HecateDriver {
         if slots == 0 || slots > 170 {
             return Err(format!("设备返回了无效的按键槽位数量: {slots}"));
         }
-        let table = self.read_chunks(read_cmd::KEY_MAPPING, slots * 3, 0, chunk_len)?;
-        Ok((slots, chunk_len, table))
+        let factory = self.read_chunks(read_cmd::KEY_MAPPING, slots * 3, 0, chunk_len)?;
+        Ok((slots, chunk_len, factory))
+    }
+
+    pub fn read_buttons_with_overrides(
+        &self,
+        overrides: &HashMap<u8, [u8; 3]>,
+    ) -> Result<Vec<G3mButtonSlot>, String> {
+        let (_slots, _chunk, factory) = self.with_session(|| self.read_keymap_raw())?;
+        Ok(build_button_slots(&factory, overrides))
     }
 
     fn write_keymap_chunks(
@@ -675,39 +794,69 @@ impl HecateDriver {
         Ok(())
     }
 
-    pub fn set_button_verified(&self, slot: u8, raw: [u8; 3]) -> Result<Vec<G3mButtonSlot>, String> {
-        let (slots, chunk_len, mut table) = self.with_session(|| self.read_keymap_raw())?;
-        if slot as usize >= slots {
-            return Err(format!("按键槽位 {slot} 超出范围 (0-{})", slots - 1));
-        }
-        let base = slot as usize * 3;
-        table[base..base + 3].copy_from_slice(&raw);
-
-        // Path 1: try volatile live-write (0x0B) without session.
-        let live_ok = self
-            .write_keymap_chunks(write_cmd::KEY_MAPPING_LIVE, &table, chunk_len)
-            .is_ok();
-        if live_ok {
-            if let Ok((_s, _c, rb)) = self.with_session(|| self.read_keymap_raw()) {
-                if rb == table {
-                    return Ok(parse_button_slots(&rb));
-                }
+    pub fn write_buttons_persistent(
+        &self,
+        single_edit: Option<(u8, [u8; 3])>,
+        overrides: &HashMap<u8, [u8; 3]>,
+    ) -> Result<(Vec<G3mButtonSlot>, HashMap<u8, [u8; 3]>), String> {
+        let (slots, chunk_len, factory) = self.with_session(|| self.read_keymap_raw())?;
+        if let Some((slot, _)) = single_edit {
+            if slot as usize >= slots {
+                return Err(format!("按键槽位 {slot} 超出范围 (0-{})", slots - 1));
             }
         }
 
-        // Path 2: persistent write (0x09) wrapped inside a configuration session.
-        let _ = self.with_session(|| {
-            self.write_keymap_chunks(write_cmd::KEY_MAPPING_PERSISTENT, &table, chunk_len)
-        });
-
-        let (_s, _c, verify) = self.with_session(|| self.read_keymap_raw())?;
-        if verify[base..base + 3] != raw {
-            return Err(
-                "当前鼠标固件拒绝或忽略了按键映射写入（原始配置未受影响），改键仍需官方驱动或更高固件支持"
-                    .to_string(),
-            );
+        // Start from immutable 0x07 factory table, overlay ALL saved overrides, then apply single_edit.
+        let mut table = factory.clone();
+        for (&slot, &raw) in overrides {
+            let base = slot as usize * 3;
+            if base + 3 <= table.len() {
+                table[base..base + 3].copy_from_slice(&raw);
+            }
         }
-        Ok(parse_button_slots(&verify))
+        if let Some((slot, raw)) = single_edit {
+            let base = slot as usize * 3;
+            table[base..base + 3].copy_from_slice(&raw);
+        }
+
+        // Write full table via persistent 0x09 wrapped in 0x01 / 10ms / 0x02 session.
+        self.with_session(|| {
+            self.write_keymap_chunks(write_cmd::KEY_MAPPING_PERSISTENT, &table, chunk_len)
+        })?;
+
+        let mut next_overrides = HashMap::new();
+        for (idx, (fc, tc)) in factory
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .zip(table.as_chunks::<3>().0.iter())
+            .enumerate()
+        {
+            if tc != fc {
+                next_overrides.insert(idx as u8, *tc);
+            }
+        }
+
+        let button_slots = build_button_slots(&factory, &next_overrides);
+        Ok((button_slots, next_overrides))
+    }
+
+    pub fn write_macros_persistent(&self, macros: &[G3mMacro]) -> Result<usize, String> {
+        let chunk_len = self.with_session(|| {
+            let hdr_vec = self.read_chunks(read_cmd::HEADER, HEADER_LEN, 0, HEADER_CHUNK)?;
+            let mut header = [0u8; HEADER_LEN];
+            header.copy_from_slice(&hdr_vec);
+            parse_chunk_length(&header)
+        })?;
+        let max_bytes = chunk_len << 7;
+        let payload = encode_g3m_macros(macros, max_bytes)?;
+        if payload.is_empty() {
+            return Ok(0);
+        }
+        self.with_session(|| {
+            self.write_keymap_chunks(write_cmd::MACRO, &payload, chunk_len)
+        })?;
+        Ok(payload.len())
     }
 
     pub fn restore_factory_profile(&self) -> Result<G3mProStatus, String> {
@@ -744,11 +893,15 @@ impl HecateDriver {
     }
 }
 
-fn parse_button_slots(table: &[u8]) -> Vec<G3mButtonSlot> {
+fn build_button_slots(
+    factory: &[u8],
+    overrides: &HashMap<u8, [u8; 3]>,
+) -> Vec<G3mButtonSlot> {
     let mut out = Vec::new();
-    for (idx, chunk) in table.as_chunks::<3>().0.iter().enumerate() {
-        let raw = *chunk;
-        if idx < G3M_SLOT_NAMES.len() || raw != [0, 0, 0] {
+    for (idx, fc) in factory.as_chunks::<3>().0.iter().enumerate() {
+        let default_raw = *fc;
+        let raw = overrides.get(&(idx as u8)).copied().unwrap_or(default_raw);
+        if idx < G3M_SLOT_NAMES.len() || raw != [0, 0, 0] || default_raw != [0, 0, 0] {
             let name = G3M_SLOT_NAMES
                 .get(idx)
                 .map(|s| s.to_string())
@@ -758,12 +911,101 @@ fn parse_button_slots(table: &[u8]) -> Vec<G3mButtonSlot> {
                 slot: idx as u8,
                 name,
                 raw,
+                default_raw,
+                is_custom: raw != default_raw,
                 kind,
                 label,
             });
         }
     }
     out
+}
+
+pub fn parse_hecate_connect_json_overrides(
+    json_str: &str,
+    factory_slots: &[G3mButtonSlot],
+) -> Result<HashMap<u8, [u8; 3]>, String> {
+    let val: serde_json::Value =
+        serde_json::from_str(json_str).map_err(|e| format!("解析 HECATE Connect 配置失败: {e}"))?;
+    let devices = val
+        .get("Device")
+        .and_then(|d| d.as_array())
+        .ok_or_else(|| "HECATE Connect 配置缺少 Device 数组".to_string())?;
+
+    // Prefer Device[7] (G3M PRO in mouse_7900B), otherwise fall back to last non-null entry with KeyList.
+    let device_entry = devices
+        .get(7)
+        .filter(|v| v.get("KeyList").and_then(|k| k.as_array()).is_some())
+        .or_else(|| {
+            devices
+                .iter()
+                .rev()
+                .find(|v| v.get("KeyList").and_then(|k| k.as_array()).is_some())
+        })
+        .ok_or_else(|| "未在 HECATE Connect 配置中找到 KeyList".to_string())?;
+
+    let key_list = device_entry
+        .get("KeyList")
+        .and_then(|k| k.as_array())
+        .ok_or_else(|| "KeyList 格式无效".to_string())?;
+
+    let mut overrides = HashMap::new();
+    for item in key_list {
+        let Some(assign) = item.get("Assignment").and_then(|v| v.as_u64()) else {
+            continue;
+        };
+        let Some(default_assign) = item.get("DefaultAssignment").and_then(|v| v.as_u64()) else {
+            continue;
+        };
+        if assign == default_assign {
+            continue;
+        }
+        let def_bytes = [
+            ((default_assign >> 16) & 0xFF) as u8,
+            ((default_assign >> 8) & 0xFF) as u8,
+            (default_assign & 0xFF) as u8,
+        ];
+        let assign_bytes = [
+            ((assign >> 16) & 0xFF) as u8,
+            ((assign >> 8) & 0xFF) as u8,
+            (assign & 0xFF) as u8,
+        ];
+        if let Some(hw_slot) = factory_slots.iter().find(|s| s.default_raw == def_bytes) {
+            overrides.insert(hw_slot.slot, assign_bytes);
+        }
+    }
+    Ok(overrides)
+}
+
+pub fn import_hecate_connect_profile(
+    factory_slots: &[G3mButtonSlot],
+) -> Result<HashMap<u8, [u8; 3]>, String> {
+    let local_app_data =
+        std::env::var("LOCALAPPDATA").map_err(|_| "未找到 LOCALAPPDATA 环境变量".to_string())?;
+    let base = PathBuf::from(local_app_data)
+        .join("HECATE Connect")
+        .join("mouse_7900B");
+    let ini_path = base.join("ProfileList.ini");
+    let ini_raw = fs::read_to_string(&ini_path)
+        .map_err(|_| "未找到 HECATE Connect 本地配置 (mouse_7900B)".to_string())?;
+    let ini_json: serde_json::Value =
+        serde_json::from_str(&ini_raw).map_err(|e| format!("解析 ProfileList.ini 失败: {e}"))?;
+    let select_idx = ini_json
+        .get("profileselect")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0) as usize;
+    let uuid = ini_json
+        .get("profilelist")
+        .and_then(|v| v.as_array())
+        .and_then(|arr| arr.get(select_idx).or_else(|| arr.first()))
+        .and_then(|item| item.get("profileUUID"))
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| "ProfileList.ini 中缺少 profileUUID".to_string())?;
+
+    let profile_path = base.join(format!("{uuid}.Json"));
+    let profile_raw = fs::read_to_string(&profile_path)
+        .map_err(|e| format!("无法读取配置文件 {}: {e}", profile_path.display()))?;
+    parse_hecate_connect_json_overrides(&profile_raw, factory_slots)
 }
 
 pub type BatchProfileUpdate = ([u8; PROFILE_LEN], Vec<(u8, u8)>);
@@ -928,12 +1170,119 @@ mod tests {
             ("mouse".to_string(), "鼠标左键".to_string())
         );
         assert_eq!(
+            describe_g3m_key_action([0x13, 0x01, 0x00]),
+            ("dpi".to_string(), "DPI +".to_string())
+        );
+        assert_eq!(
+            describe_g3m_key_action([0x13, 0x02, 0x00]),
+            ("dpi".to_string(), "DPI -".to_string())
+        );
+        assert_eq!(
             describe_g3m_key_action([0x13, 0x03, 0x00]),
             ("dpi_cycle".to_string(), "DPI 循环".to_string())
         );
         assert_eq!(
-            describe_g3m_key_action([0x20, 0x01, 0x06]),
-            ("keyboard".to_string(), "Ctrl+C".to_string())
+            describe_g3m_key_action([0x16, 50, 3]),
+            ("fire".to_string(), "火力键 (50ms × 3发)".to_string())
         );
+        assert_eq!(
+            describe_g3m_key_action([0x20, 0x10, 0x06]),
+            ("keyboard".to_string(), "Ctrl+C (复制)".to_string())
+        );
+        assert_eq!(
+            describe_g3m_key_action([0x20, 0x10, 0x19]),
+            ("keyboard".to_string(), "Ctrl+V (粘贴)".to_string())
+        );
+        assert_eq!(
+            describe_g3m_key_action([0x70, 0x00, 0x03]),
+            ("macro".to_string(), "宏 #1 (×3次)".to_string())
+        );
+        assert_eq!(
+            describe_g3m_key_action([0x71, 0x01, 0x00]),
+            ("macro".to_string(), "宏 #2 (按住循环)".to_string())
+        );
+        assert_eq!(
+            describe_g3m_key_action([0x71, 0x01, 0x01]),
+            ("macro".to_string(), "宏 #2 (开关循环)".to_string())
+        );
+    }
+
+    #[test]
+    fn encodes_g3m_macros_binary_layout() {
+        let macros = vec![G3mMacro {
+            id: "m1".to_string(),
+            name: "测试宏".to_string(),
+            events: vec![
+                G3mMacroEvent {
+                    kind: "modifier".to_string(),
+                    code: 0x01,
+                    is_down: true,
+                    delay_ms: 20,
+                },
+                G3mMacroEvent {
+                    kind: "key".to_string(),
+                    code: 0x06,
+                    is_down: true,
+                    delay_ms: 15,
+                },
+                G3mMacroEvent {
+                    kind: "mouse".to_string(),
+                    code: 0x01,
+                    is_down: false,
+                    delay_ms: 300,
+                },
+            ],
+        }];
+        let buf = encode_g3m_macros(&macros, 3072).unwrap();
+        assert_eq!(buf.len(), 4 + 3 * 4);
+        assert_eq!(&buf[0..4], &[0x03, 0x00, 0x00, 0x00]);
+        assert_eq!(&buf[4..8], &[0x14, 0x00, 0x89, 0x01]);
+        assert_eq!(&buf[8..12], &[0x0F, 0x00, 0x8A, 0x06]);
+        assert_eq!(&buf[12..16], &[0x2C, 0x01, 0x01, 0x01]);
+
+        assert!(encode_g3m_macros(&macros, 10).is_err());
+        let huge = vec![G3mMacro {
+            id: "big".to_string(),
+            name: "过大".to_string(),
+            events: vec![
+                G3mMacroEvent {
+                    kind: "key".to_string(),
+                    code: 0x04,
+                    is_down: true,
+                    delay_ms: 10,
+                };
+                MAX_G3M_MACRO_EVENTS + 1
+            ],
+        }];
+        assert!(encode_g3m_macros(&huge, 8192).is_err());
+    }
+
+    #[test]
+    fn parses_hecate_connect_copy_paste_overrides() {
+        let factory = vec![
+            0x10, 0x01, 0x00, // slot 0 Left
+            0x10, 0x04, 0x00, // slot 1 Middle
+            0x10, 0x02, 0x00, // slot 2 Right
+            0x10, 0x10, 0x01, // slot 3 Forward
+            0x10, 0x08, 0x01, // slot 4 Back
+            0x13, 0x03, 0x00, // slot 5 DPI Cycle
+        ];
+        let slots = build_button_slots(&factory, &HashMap::new());
+        let sample = r#"{
+            "Device": [
+                null, null, null, null, null, null, null,
+                {
+                    "KeyList": [
+                        { "Assignment": 1048832, "DefaultAssignment": 1048832 },
+                        { "Assignment": 2101254, "DefaultAssignment": 1052673 },
+                        { "Assignment": 2101273, "DefaultAssignment": 1050625 }
+                    ]
+                }
+            ]
+        }"#;
+        let map = parse_hecate_connect_json_overrides(sample, &slots).unwrap();
+        assert_eq!(map.get(&3), Some(&[0x20, 0x10, 0x06]));
+        assert_eq!(map.get(&4), Some(&[0x20, 0x10, 0x19]));
+        assert_eq!(map.len(), 2);
     }
 }

@@ -408,7 +408,7 @@ export function SettingsPage({
             <span className="settings-nav-text">
               <span className="settings-nav-title">硬件诊断与安全</span>
               <span className="settings-nav-desc">
-                Akkate 1.1 · 查看键盘/鼠标 VID/PID 与协议安全说明
+                Akkate 1.1 · MITNC-1.0 · 查看键盘/鼠标 VID/PID 与协议安全说明
               </span>
             </span>
             <ChevronRight size={18} className="settings-nav-arrow" />

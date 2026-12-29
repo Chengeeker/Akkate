@@ -9,6 +9,8 @@ import type {
   AppSettings,
   DeviceErrorPayload,
   G3mButtonSlot,
+  G3mButtonsResponse,
+  G3mMacro,
   G3mProEdit,
   G3mProStatus,
   KeyBinding,
@@ -203,23 +205,46 @@ export const api = {
     return invoke<boolean>("akko_get_music_viz");
   },
 
-  async hecateReadButtons(): Promise<G3mButtonSlot[]> {
+  async hecateReadButtons(): Promise<G3mButtonsResponse> {
     if (!isTauri()) {
-      return [
-        { slot: 0, name: "左键", raw: [0x10, 0x01, 0x00], kind: "mouse", label: "鼠标左键" },
-        { slot: 1, name: "中键（滚轮）", raw: [0x10, 0x04, 0x00], kind: "mouse", label: "鼠标中键" },
-        { slot: 2, name: "右键", raw: [0x10, 0x02, 0x00], kind: "mouse", label: "鼠标右键" },
-        { slot: 3, name: "前进侧键", raw: [0x10, 0x10, 0x01], kind: "mouse", label: "鼠标前进" },
-        { slot: 4, name: "后退侧键", raw: [0x10, 0x08, 0x01], kind: "mouse", label: "鼠标后退" },
-        { slot: 5, name: "DPI 切换键", raw: [0x13, 0x03, 0x00], kind: "dpi_cycle", label: "DPI 循环" },
-      ];
+      return {
+        importedFromOfficial: false,
+        slots: [
+          { slot: 0, name: "左键", raw: [0x10, 0x01, 0x00], defaultRaw: [0x10, 0x01, 0x00], isCustom: false, kind: "mouse", label: "鼠标左键" },
+          { slot: 1, name: "中键（滚轮）", raw: [0x10, 0x04, 0x00], defaultRaw: [0x10, 0x04, 0x00], isCustom: false, kind: "mouse", label: "鼠标中键" },
+          { slot: 2, name: "右键", raw: [0x10, 0x02, 0x00], defaultRaw: [0x10, 0x02, 0x00], isCustom: false, kind: "mouse", label: "鼠标右键" },
+          { slot: 3, name: "前进侧键", raw: [0x20, 0x10, 0x06], defaultRaw: [0x10, 0x10, 0x01], isCustom: true, kind: "keyboard", label: "Ctrl+C (复制)" },
+          { slot: 4, name: "后退侧键", raw: [0x20, 0x10, 0x19], defaultRaw: [0x10, 0x08, 0x01], isCustom: true, kind: "keyboard", label: "Ctrl+V (粘贴)" },
+          { slot: 5, name: "DPI 切换键", raw: [0x13, 0x03, 0x00], defaultRaw: [0x13, 0x03, 0x00], isCustom: false, kind: "dpi_cycle", label: "DPI 循环" },
+        ],
+      };
     }
-    return invoke<G3mButtonSlot[]>("hecate_read_buttons");
+    return invoke<G3mButtonsResponse>("hecate_read_buttons");
   },
 
   async hecateSetButton(slot: number, raw: [number, number, number]): Promise<G3mButtonSlot[]> {
-    if (!isTauri()) return this.hecateReadButtons();
+    if (!isTauri()) return (await this.hecateReadButtons()).slots;
     return invoke<G3mButtonSlot[]>("hecate_set_button", { slot, raw });
+  },
+
+  async hecateResetButtons(): Promise<G3mButtonSlot[]> {
+    if (!isTauri()) return (await this.hecateReadButtons()).slots;
+    return invoke<G3mButtonSlot[]>("hecate_reset_buttons");
+  },
+
+  async hecateImportOfficialButtons(): Promise<G3mButtonSlot[]> {
+    if (!isTauri()) return (await this.hecateReadButtons()).slots;
+    return invoke<G3mButtonSlot[]>("hecate_import_official_buttons");
+  },
+
+  async hecateGetMacros(): Promise<G3mMacro[]> {
+    if (!isTauri()) return [];
+    return invoke<G3mMacro[]>("hecate_get_macros");
+  },
+
+  async hecateSaveMacros(macros: G3mMacro[], syncToHardware: boolean): Promise<G3mMacro[]> {
+    if (!isTauri()) return macros;
+    return invoke<G3mMacro[]>("hecate_save_macros", { macros, syncToHardware });
   },
 
   async hecateFactoryReset(): Promise<G3mProStatus> {

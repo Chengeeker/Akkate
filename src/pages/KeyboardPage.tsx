@@ -862,7 +862,7 @@ export function KeyboardPage({ status, busy, onStatusUpdate, onNotify }: Keyboar
             }}
           />
           <p className="caption" style={{ margin: 0 }}>
-            点击或按住拖动涂抹按键颜色（开启橡皮擦可拖动熄灭）；完成后点「写入并启用」，键盘会自动切到自定义单键模式 (Mode 13)。
+            已点亮按键显示柔和底色与底部 RGB 灯条，熄灭按键保持与改键页一致的 M3 键帽样式；点击或拖动即可涂抹，完成后点「写入并启用」。
           </p>
         </section>
       )}
