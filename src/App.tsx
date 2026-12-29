@@ -30,6 +30,7 @@ const DEFAULT_SETTINGS: AppSettings = {
 
 export default function App() {
   const [page, setPage] = useState<NavPage>("home");
+  const [settingsResetTick, setSettingsResetTick] = useState(0);
   const [compactManual, setCompactManual] = useState<boolean | null>(null);
   const [windowWidth, setWindowWidth] = useState<number>(() => window.innerWidth);
   const [overview, setOverview] = useState<OverviewState>({
@@ -179,6 +180,16 @@ export default function App() {
     [notify]
   );
 
+  const handleNavigate = useCallback(
+    (next: NavPage) => {
+      if (next === "settings" && page === "settings") {
+        setSettingsResetTick((t) => t + 1);
+      }
+      setPage(next);
+    },
+    [page]
+  );
+
   const compact = compactManual ?? windowWidth < 920;
 
   return (
@@ -186,7 +197,7 @@ export default function App() {
       <NavRail
         active={page}
         compact={compact}
-        onSelect={setPage}
+        onSelect={handleNavigate}
         onToggleCompact={() => setCompactManual(!compact)}
         overview={overview}
       />
@@ -234,6 +245,7 @@ export default function App() {
               <SettingsPage
                 settings={settings}
                 overview={overview}
+                resetTick={settingsResetTick}
                 onSaveSettings={handleSaveSettings}
                 onNotify={notify}
               />

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Sparkles, Palette, Keyboard as KeyboardIcon, Terminal, Moon, Trash2, Plus } from "lucide-react";
+import { Sparkles, Palette, Keyboard as KeyboardIcon, Terminal, Moon, Trash2, Plus, Circle, Square, Eraser } from "lucide-react";
 import { api } from "../api/bridge";
 import { KeyboardMatrix108 } from "../components/KeyboardMatrix108";
 import {
@@ -9,6 +9,7 @@ import {
   MEDIA_KEY_OPTIONS,
   MOUSE_KEY_OPTIONS,
   describeBinding,
+  domCodeToHid,
   hexToRgb,
   keycodeLabel,
   rgbToHex,
@@ -56,6 +57,7 @@ export function KeyboardPage({ status, busy, onStatusUpdate, onNotify }: Keyboar
   // UserPic
   const [picSlot, setPicSlot] = useState(0);
   const [paintColor, setPaintColor] = useState("#3e6837");
+  const [eraseMode, setEraseMode] = useState(false);
   const [keyColors, setKeyColors] = useState<RgbColor[]>(() =>
     Array.from({ length: 114 }, () => ({ r: 255, g: 255, b: 255 }))
   );
@@ -78,6 +80,8 @@ export function KeyboardPage({ status, busy, onStatusUpdate, onNotify }: Keyboar
   const [macroEvents, setMacroEvents] = useState<MacroEvent[]>([]);
   const [newEventCode, setNewEventCode] = useState(0x04);
   const [newEventDelay, setNewEventDelay] = useState(30);
+  const [recording, setRecording] = useState(false);
+  const lastRecordTimeRef = useRef<number>(0);
 
   // Sleep & debounce
   const [sleepDraft, setSleepDraft] = useState<AkkoSleepTimes>(
@@ -95,12 +99,62 @@ export function KeyboardPage({ status, busy, onStatusUpdate, onNotify }: Keyboar
   }, [status]);
 
   useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    api
+      .onAkkoSync((payload) => {
+        if (payload.status === "syncing") {
+          setSyncState("syncing");
+        } else if (payload.status === "synced") {
+          setSyncState("synced");
+          if (syncedTimerRef.current !== null) window.clearTimeout(syncedTimerRef.current);
+          syncedTimerRef.current = window.setTimeout(() => setSyncState("idle"), 1600);
+        } else {
+          setSyncState("error");
+        }
+      })
+      .then((fn) => {
+        unlisten = fn;
+      })
+      .catch(() => {});
     return () => {
+      unlisten?.();
       if (ledThrottleRef.current !== null) window.clearTimeout(ledThrottleRef.current);
       if (sideThrottleRef.current !== null) window.clearTimeout(sideThrottleRef.current);
       if (syncedTimerRef.current !== null) window.clearTimeout(syncedTimerRef.current);
     };
   }, []);
+
+  useEffect(() => {
+    if (tab !== "macro" && recording) {
+      setRecording(false);
+    }
+  }, [tab, recording]);
+
+  useEffect(() => {
+    if (!recording) return;
+    lastRecordTimeRef.current = performance.now();
+    const recordKey = (e: KeyboardEvent, isDown: boolean) => {
+      if (e.repeat) return;
+      const hid = domCodeToHid(e.code);
+      if (hid === null) return;
+      e.preventDefault();
+      const now = performance.now();
+      const delayMs = Math.max(10, Math.min(2000, Math.round(now - lastRecordTimeRef.current)));
+      lastRecordTimeRef.current = now;
+      setMacroEvents((prev) => {
+        if (prev.length >= 64) return prev;
+        return [...prev, { keycode: hid, isDown, delayMs }];
+      });
+    };
+    const onDown = (e: KeyboardEvent) => recordKey(e, true);
+    const onUp = (e: KeyboardEvent) => recordKey(e, false);
+    window.addEventListener("keydown", onDown);
+    window.addEventListener("keyup", onUp);
+    return () => {
+      window.removeEventListener("keydown", onDown);
+      window.removeEventListener("keyup", onUp);
+    };
+  }, [recording]);
 
   useEffect(() => {
     if (!connected) return;
@@ -123,12 +177,6 @@ export function KeyboardPage({ status, busy, onStatusUpdate, onNotify }: Keyboar
     }
   }, [connected, tab, picSlot, mapProfile, mapLayer, macroSlot, onNotify]);
 
-  const markSynced = useCallback(() => {
-    setSyncState("synced");
-    if (syncedTimerRef.current !== null) window.clearTimeout(syncedTimerRef.current);
-    syncedTimerRef.current = window.setTimeout(() => setSyncState("idle"), 1600);
-  }, []);
-
   const applyLed = useCallback(
     async (next: AkkoLedParams) => {
       localDirtyUntilRef.current = Date.now() + 1200;
@@ -137,13 +185,12 @@ export function KeyboardPage({ status, busy, onStatusUpdate, onNotify }: Keyboar
       try {
         const s = await api.akkoSetLed(next);
         onStatusUpdate(s);
-        markSynced();
       } catch (e) {
         setSyncState("error");
         onNotify(String(e), true);
       }
     },
-    [markSynced, onNotify, onStatusUpdate]
+    [onNotify, onStatusUpdate]
   );
 
   const scheduleLed = useCallback(
@@ -161,14 +208,13 @@ export function KeyboardPage({ status, busy, onStatusUpdate, onNotify }: Keyboar
         try {
           const s = await api.akkoSetLed(payload);
           onStatusUpdate(s);
-          markSynced();
         } catch (e) {
           setSyncState("error");
           onNotify(String(e), true);
         }
       }, 50);
     },
-    [markSynced, onNotify, onStatusUpdate]
+    [onNotify, onStatusUpdate]
   );
 
   const applySideLed = useCallback(
@@ -179,13 +225,12 @@ export function KeyboardPage({ status, busy, onStatusUpdate, onNotify }: Keyboar
       try {
         const s = await api.akkoSetSideLed(next);
         onStatusUpdate(s);
-        markSynced();
       } catch (e) {
         setSyncState("error");
         onNotify(String(e), true);
       }
     },
-    [markSynced, onNotify, onStatusUpdate]
+    [onNotify, onStatusUpdate]
   );
 
   const scheduleSideLed = useCallback(
@@ -203,14 +248,13 @@ export function KeyboardPage({ status, busy, onStatusUpdate, onNotify }: Keyboar
         try {
           const s = await api.akkoSetSideLed(payload);
           onStatusUpdate(s);
-          markSynced();
         } catch (e) {
           setSyncState("error");
           onNotify(String(e), true);
         }
       }, 50);
     },
-    [markSynced, onNotify, onStatusUpdate]
+    [onNotify, onStatusUpdate]
   );
 
   const handleBindSave = async () => {
@@ -324,15 +368,7 @@ export function KeyboardPage({ status, busy, onStatusUpdate, onNotify }: Keyboar
               <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
                 {syncState === "syncing" && <span className="badge badge-primary">同步中…</span>}
                 {syncState === "synced" && <span className="badge badge-ok">已同步</span>}
-                {syncState === "error" && <span className="badge">重试失败</span>}
-                <button
-                  type="button"
-                  className="btn btn-tonal btn-sm"
-                  disabled={busy || !connected}
-                  onClick={() => applyLed(ledDraft)}
-                >
-                  强制写入
-                </button>
+                {syncState === "error" && <span className="badge">写入失败</span>}
               </div>
             </div>
 
@@ -412,17 +448,37 @@ export function KeyboardPage({ status, busy, onStatusUpdate, onNotify }: Keyboar
                   />
                 ))}
               </div>
-              <label style={{ display: "inline-flex", alignItems: "center", gap: 10, cursor: "pointer" }}>
-                <span className="setting-row-title">彩虹流光</span>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={ledDraft.dazzle}
-                  className={`m3-switch ${ledDraft.dazzle ? "checked" : ""}`}
-                  disabled={busy || !connected}
-                  onClick={() => applyLed({ ...ledDraft, dazzle: !ledDraft.dazzle })}
-                />
-              </label>
+              <div style={{ display: "flex", alignItems: "center", gap: 14, flexWrap: "wrap" }}>
+                <div className="segmented" role="group" aria-label="灯效方向">
+                  <button
+                    type="button"
+                    className={ledDraft.direction === 0 ? "active" : ""}
+                    disabled={busy || !connected}
+                    onClick={() => applyLed({ ...ledDraft, direction: 0 })}
+                  >
+                    正向
+                  </button>
+                  <button
+                    type="button"
+                    className={ledDraft.direction === 1 ? "active" : ""}
+                    disabled={busy || !connected}
+                    onClick={() => applyLed({ ...ledDraft, direction: 1 })}
+                  >
+                    反向
+                  </button>
+                </div>
+                <label style={{ display: "inline-flex", alignItems: "center", gap: 10, cursor: "pointer" }}>
+                  <span className="setting-row-title">彩虹流光</span>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={ledDraft.dazzle}
+                    className={`m3-switch ${ledDraft.dazzle ? "checked" : ""}`}
+                    disabled={busy || !connected}
+                    onClick={() => applyLed({ ...ledDraft, dazzle: !ledDraft.dazzle })}
+                  />
+                </label>
+              </div>
             </div>
           </section>
 
@@ -545,9 +601,17 @@ export function KeyboardPage({ status, busy, onStatusUpdate, onNotify }: Keyboar
             <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
               <button
                 type="button"
+                className={`btn btn-sm ${eraseMode ? "btn-filled" : "btn-outlined"}`}
+                onClick={() => setEraseMode((v) => !v)}
+              >
+                <Eraser size={15} /> {eraseMode ? "橡皮擦已开启" : "橡皮擦 (熄灭)"}
+              </button>
+              <button
+                type="button"
                 className="btn btn-outlined btn-sm"
                 onClick={() => {
                   const c = hexToRgb(paintColor);
+                  setEraseMode(false);
                   setKeyColors(Array.from({ length: 114 }, () => ({ ...c })));
                 }}
               >
@@ -583,8 +647,9 @@ export function KeyboardPage({ status, busy, onStatusUpdate, onNotify }: Keyboar
           <KeyboardMatrix108
             selectedIndex={null}
             keyColors={keyColors}
+            paintMode
             onSelectKey={(idx) => {
-              const c = hexToRgb(paintColor);
+              const c = eraseMode ? { r: 0, g: 0, b: 0 } : hexToRgb(paintColor);
               setKeyColors((prev) => {
                 const next = prev.slice();
                 next[idx] = c;
@@ -593,7 +658,7 @@ export function KeyboardPage({ status, busy, onStatusUpdate, onNotify }: Keyboar
             }}
           />
           <p className="caption" style={{ margin: 0 }}>
-            点击任意按键为其上色；完成后点「写入并启用」，键盘会自动切到自定义单键模式 (Mode 13)。
+            点击或按住拖动涂抹按键颜色（开启橡皮擦可拖动熄灭）；完成后点「写入并启用」，键盘会自动切到自定义单键模式 (Mode 13)。
           </p>
         </section>
       )}
@@ -784,6 +849,21 @@ export function KeyboardPage({ status, busy, onStatusUpdate, onNotify }: Keyboar
             </button>
             <button
               type="button"
+              className={`btn btn-sm ${recording ? "btn-danger" : "btn-tonal"}`}
+              onClick={() => setRecording((v) => !v)}
+            >
+              {recording ? (
+                <>
+                  <Square size={14} /> 停止录制 ({macroEvents.length}/64)
+                </>
+              ) : (
+                <>
+                  <Circle size={14} /> 开始录制
+                </>
+              )}
+            </button>
+            <button
+              type="button"
               className="btn btn-outlined btn-sm"
               onClick={() => setMacroEvents([])}
             >
@@ -791,8 +871,14 @@ export function KeyboardPage({ status, busy, onStatusUpdate, onNotify }: Keyboar
             </button>
           </div>
 
+          {recording && (
+            <div className="notice-banner">
+              <span>正在录制按键操作… 请直接按下需要录入的按键（最多 64 步，再次点击「停止录制」结束）。</span>
+            </div>
+          )}
+
           {macroEvents.length === 0 ? (
-            <p className="caption" style={{ margin: "6px 0" }}>暂无宏事件。点击「添加点按」快速编排按键序列。</p>
+            <p className="caption" style={{ margin: "6px 0" }}>暂无宏事件。点击「开始录制」实时捕获按键，或「添加点按」手动编排。</p>
           ) : (
             <div style={{ display: "flex", flexDirection: "column", gap: 6, maxHeight: 280, overflowY: "auto" }}>
               {macroEvents.map((ev, idx) => (
@@ -802,13 +888,33 @@ export function KeyboardPage({ status, busy, onStatusUpdate, onNotify }: Keyboar
                     display: "flex",
                     alignItems: "center",
                     justifyContent: "space-between",
+                    gap: 10,
                     padding: "8px 12px",
-                    borderRadius: 10,
+                    borderRadius: 12,
                     background: "var(--md-surface-container-low)",
                   }}
                 >
-                  <span>
-                    <strong>#{idx + 1}</strong> · {keycodeLabel(ev.keycode)} · {ev.isDown ? "按下 ↓" : "抬起 ↑"} · {ev.delayMs} ms
+                  <span style={{ display: "inline-flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                    <strong>#{idx + 1}</strong> · {keycodeLabel(ev.keycode)} · {ev.isDown ? "按下 ↓" : "抬起 ↑"}
+                    <label style={{ display: "inline-flex", alignItems: "center", gap: 4, fontSize: 12, color: "var(--md-on-surface-variant)" }}>
+                      延迟
+                      <input
+                        type="number"
+                        className="m3-input"
+                        style={{ width: 70, minHeight: 28, padding: "0 8px", borderRadius: 8 }}
+                        min={1}
+                        max={5000}
+                        value={ev.delayMs}
+                        aria-label={`第 ${idx + 1} 步延迟毫秒`}
+                        onChange={(e) => {
+                          const val = Math.max(1, Math.min(5000, Number(e.target.value) || 1));
+                          setMacroEvents((prev) =>
+                            prev.map((item, i) => (i === idx ? { ...item, delayMs: val } : item))
+                          );
+                        }}
+                      />
+                      ms
+                    </label>
                   </span>
                   <button
                     type="button"

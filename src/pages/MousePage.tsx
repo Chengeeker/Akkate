@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Battery, BatteryCharging, Gauge, Sliders } from "lucide-react";
 import { MouseVisualG3m } from "../components/MouseVisualG3m";
 import type { G3mProEdit, G3mProStatus } from "../types";
@@ -19,13 +19,60 @@ const LIFT_OPTIONS = [
   { id: "High", label: "高 (High)" },
 ];
 
+const QUICK_DPI_PRESETS = [800, 1200, 1600, 2400, 3200];
+
 export function MousePage({ status, busy, onEdit }: MousePageProps) {
   const [tab, setTab] = useState<MouseTab>("dpi");
   const [dpiDrafts, setDpiDrafts] = useState<Record<number, number>>({});
+  const [colorDrafts, setColorDrafts] = useState<Record<number, string>>({});
+  const colorTimersRef = useRef<Record<number, number>>({});
+
+  useEffect(() => {
+    const timers = colorTimersRef.current;
+    return () => {
+      Object.values(timers).forEach((id) => window.clearTimeout(id));
+    };
+  }, []);
 
   const connected = Boolean(status?.connected && status.settings);
   const settings = status?.settings;
   const activeStage = settings?.stages.find((s) => s.slot === settings.activeSlot);
+
+  const commitDpi = async (slot: number, rawVal: number) => {
+    const step = settings?.dpiStep ?? 50;
+    const base = settings?.dpiBase ?? 50;
+    const snapped = Math.max(
+      base,
+      Math.min(26000, base + Math.round((rawVal - base) / step) * step)
+    );
+    await onEdit(
+      { kind: "dpi", slot, dpi: snapped },
+      `档位 ${slot + 1} 已设为 ${snapped} DPI`
+    );
+    setDpiDrafts((prev) => {
+      const next = { ...prev };
+      delete next[slot];
+      return next;
+    });
+  };
+
+  const scheduleStageColor = (slot: number, color: string) => {
+    setColorDrafts((prev) => ({ ...prev, [slot]: color }));
+    const existing = colorTimersRef.current[slot];
+    if (existing !== undefined) window.clearTimeout(existing);
+    colorTimersRef.current[slot] = window.setTimeout(async () => {
+      delete colorTimersRef.current[slot];
+      await onEdit(
+        { kind: "color", slot, color },
+        `已更新档位 ${slot + 1} 指示灯颜色`
+      );
+      setColorDrafts((prev) => {
+        const next = { ...prev };
+        delete next[slot];
+        return next;
+      });
+    }, 220);
+  };
 
   return (
     <div className="page-stack">
@@ -86,9 +133,13 @@ export function MousePage({ status, busy, onEdit }: MousePageProps) {
         </button>
       </div>
 
-      <div style={{ display: "grid", gridTemplateColumns: "180px 1fr", gap: 16, alignItems: "start" }}>
+      <div className="mouse-layout">
         <MouseVisualG3m
-          ledColor={activeStage?.color ?? "#3e6837"}
+          ledColor={
+            activeStage
+              ? colorDrafts[activeStage.slot] ?? activeStage.color
+              : "#3e6837"
+          }
           activeDpi={settings?.activeDpi ?? 0}
           pollingRateHz={settings?.pollingRateHz ?? 1000}
           connected={connected}
@@ -105,6 +156,23 @@ export function MousePage({ status, busy, onEdit }: MousePageProps) {
               </div>
               {busy && <span className="badge badge-primary">正在写入并校验…</span>}
             </div>
+
+            {connected && activeStage && (
+              <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                <span className="caption">当前档位快捷 DPI：</span>
+                {QUICK_DPI_PRESETS.map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    className={`btn btn-sm ${activeStage.dpi === preset ? "btn-filled" : "btn-tonal"}`}
+                    disabled={busy || activeStage.dpi === preset}
+                    onClick={() => void commitDpi(activeStage.slot, preset)}
+                  >
+                    {preset}
+                  </button>
+                ))}
+              </div>
+            )}
             <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
               {(settings?.stages ?? []).map((stage) => {
                 const isActive = stage.slot === settings?.activeSlot;
@@ -130,14 +198,9 @@ export function MousePage({ status, busy, onEdit }: MousePageProps) {
                       type="color"
                       className="color-input"
                       aria-label={`档位 ${stage.slot + 1} 指示灯颜色`}
-                      value={stage.color}
+                      value={colorDrafts[stage.slot] ?? stage.color}
                       disabled={busy}
-                      onChange={(e) =>
-                        onEdit(
-                          { kind: "color", slot: stage.slot, color: e.target.value },
-                          `已更新档位 ${stage.slot + 1} 指示灯颜色`
-                        )
-                      }
+                      onChange={(e) => scheduleStageColor(stage.slot, e.target.value)}
                     />
 
                     <div style={{ flex: 1, minWidth: 160, display: "flex", alignItems: "center", gap: 10 }}>
@@ -167,28 +230,17 @@ export function MousePage({ status, busy, onEdit }: MousePageProps) {
                         onChange={(e) =>
                           setDpiDrafts((prev) => ({ ...prev, [stage.slot]: Number(e.target.value) }))
                         }
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" && val !== stage.dpi) {
+                            void commitDpi(stage.slot, val);
+                          }
+                        }}
                       />
                       <button
                         type="button"
                         className="btn btn-tonal btn-sm"
                         disabled={busy || val === stage.dpi}
-                        onClick={async () => {
-                          const step = settings?.dpiStep ?? 50;
-                          const base = settings?.dpiBase ?? 50;
-                          const snapped = Math.max(
-                            base,
-                            Math.min(26000, base + Math.round((val - base) / step) * step)
-                          );
-                          await onEdit(
-                            { kind: "dpi", slot: stage.slot, dpi: snapped },
-                            `档位 ${stage.slot + 1} 已设为 ${snapped} DPI`
-                          );
-                          setDpiDrafts((prev) => {
-                            const next = { ...prev };
-                            delete next[stage.slot];
-                            return next;
-                          });
-                        }}
+                        onClick={() => void commitDpi(stage.slot, val)}
                       >
                         应用
                       </button>

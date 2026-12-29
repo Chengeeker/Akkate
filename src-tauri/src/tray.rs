@@ -4,7 +4,7 @@ use crate::state::{AppState, OverviewState};
 use std::thread;
 use tauri::menu::{CheckMenuItemBuilder, MenuBuilder, MenuItemBuilder, SubmenuBuilder};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Manager, Runtime};
+use tauri::{AppHandle, Emitter, Manager, Runtime};
 
 pub const TRAY_ID: &str = "akkate-tray";
 
@@ -162,12 +162,19 @@ fn handle_menu_event<R: Runtime>(app: &AppHandle<R>, id: &str) {
         }
     } else if let Some(prof_str) = id.strip_prefix("kb_profile:") {
         if let Ok(profile) = prof_str.parse::<u8>() {
+            let clamped = profile.min(3);
             let state = app.state::<AppState>();
             state.mark_user_activity();
-            if let Some(kb) = state.overview.lock().unwrap().keyboard.as_mut() {
-                kb.active_profile = profile.min(3);
-            }
-            state.akko_worker.enqueue_profile(profile.min(3));
+            let snap = {
+                let mut ov = state.overview.lock().unwrap();
+                if let Some(kb) = ov.keyboard.as_mut() {
+                    kb.active_profile = clamped;
+                }
+                ov.clone()
+            };
+            update_tray(app, &snap);
+            let _ = app.emit("devices-updated", &snap);
+            state.akko_worker.enqueue_profile(clamped);
         }
     }
 }

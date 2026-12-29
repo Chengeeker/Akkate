@@ -84,18 +84,28 @@ export function NavRail({
 
       <div className="nav-spacer" />
 
-      {!compact && (
+      {!compact ? (
         <div className="nav-device-footer" aria-label="当前外设">
           <span className="nav-device-caption">当前外设</span>
           <div className="nav-device-pill">
-            <div className="nav-status-line">
+            <button
+              type="button"
+              className="nav-device-row"
+              onClick={() => onSelect("keyboard")}
+              title="前往键盘设置"
+            >
               <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
                 <span className={`status-dot ${kbOk ? "online" : "offline"}`} />
                 5108B
               </span>
               <span>{kbOk ? `配置 ${(overview.keyboard?.activeProfile ?? 0) + 1}` : "未连接"}</span>
-            </div>
-            <div className="nav-status-line">
+            </button>
+            <button
+              type="button"
+              className="nav-device-row"
+              onClick={() => onSelect("mouse")}
+              title="前往鼠标设置"
+            >
               <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
                 <span className={`status-dot ${mouseOk ? "online" : "offline"}`} />
                 G3M PRO
@@ -107,9 +117,20 @@ export function NavRail({
                     : "已连接"
                   : "未连接"}
               </span>
-            </div>
+            </button>
           </div>
         </div>
+      ) : (
+        <button
+          type="button"
+          className="nav-compact-status"
+          onClick={() => onSelect("home")}
+          title={`5108B: ${kbOk ? "已连接" : "未连接"} · G3M PRO: ${mouseOk ? (mouseBat !== undefined ? `${mouseBat}%` : "已连接") : "未连接"}`}
+          aria-label="查看设备连接状态"
+        >
+          <span className={`status-dot ${kbOk ? "online" : "offline"}`} />
+          <span className={`status-dot ${mouseOk ? "online" : "offline"}`} />
+        </button>
       )}
 
       <button

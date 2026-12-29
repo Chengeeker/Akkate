@@ -139,6 +139,11 @@ export interface DeviceErrorPayload {
   message: string;
 }
 
+export interface AkkoSyncPayload {
+  status: "syncing" | "synced" | "error";
+  message?: string | null;
+}
+
 export interface OverviewState {
   keyboard: AkkoStatus | null;
   mouse: G3mProStatus | null;

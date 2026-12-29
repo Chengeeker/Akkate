@@ -4,6 +4,7 @@ import type {
   AkkoLedParams,
   AkkoSleepTimes,
   AkkoStatus,
+  AkkoSyncPayload,
   AppSettings,
   DeviceErrorPayload,
   G3mProEdit,
@@ -79,10 +80,10 @@ const mockSettings: AppSettings = {
     {
       id: "office",
       name: "办公均衡",
-      description: "柔和静白背光 + 1600 DPI / 500 Hz",
+      description: "柔和白光背光 + 1600 DPI / 500 Hz",
       builtin: true,
       keyboardProfile: 0,
-      keyboardLed: { mode: 1, speed: 1, brightness: 2, direction: 0, dazzle: false, r: 235, g: 232, b: 255, userpicSlot: 0 },
+      keyboardLed: { mode: 1, speed: 1, brightness: 2, direction: 0, dazzle: false, r: 245, g: 248, b: 242, userpicSlot: 0 },
       mouseDpiSlot: 5,
       mousePollingRate: 500,
       mouseDebounceMs: 8,
@@ -93,7 +94,7 @@ const mockSettings: AppSettings = {
       description: "彩虹波浪灯效 + 1000 Hz / 4 ms 去抖动",
       builtin: true,
       keyboardProfile: 1,
-      keyboardLed: { mode: 4, speed: 3, brightness: 4, direction: 0, dazzle: true, r: 103, g: 80, b: 164, userpicSlot: 0 },
+      keyboardLed: { mode: 4, speed: 3, brightness: 4, direction: 0, dazzle: true, r: 62, g: 104, b: 55, userpicSlot: 0 },
       mouseDpiSlot: 5,
       mousePollingRate: 1000,
       mouseDebounceMs: 4,
@@ -101,10 +102,10 @@ const mockSettings: AppSettings = {
     {
       id: "night",
       name: "夜间低光",
-      description: "低亮暗紫常亮 + 1200 DPI / 500 Hz",
+      description: "低亮鼠尾草柔光 + 1200 DPI / 500 Hz",
       builtin: true,
       keyboardProfile: 0,
-      keyboardLed: { mode: 1, speed: 0, brightness: 1, direction: 0, dazzle: false, r: 160, g: 130, b: 230, userpicSlot: 0 },
+      keyboardLed: { mode: 1, speed: 0, brightness: 1, direction: 0, dazzle: false, r: 110, g: 175, b: 105, userpicSlot: 0 },
       mouseDpiSlot: 3,
       mousePollingRate: 500,
       mouseDebounceMs: 8,
@@ -236,5 +237,10 @@ export const api = {
   async onDeviceError(cb: (payload: DeviceErrorPayload) => void): Promise<UnlistenFn> {
     if (!isTauri()) return () => {};
     return listen<DeviceErrorPayload>("device-error", (e) => cb(e.payload));
+  },
+
+  async onAkkoSync(cb: (payload: AkkoSyncPayload) => void): Promise<UnlistenFn> {
+    if (!isTauri()) return () => {};
+    return listen<AkkoSyncPayload>("akko-sync", (e) => cb(e.payload));
   },
 };

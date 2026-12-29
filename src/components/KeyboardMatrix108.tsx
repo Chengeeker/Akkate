@@ -6,6 +6,7 @@ interface KeyboardMatrix108Props {
   onSelectKey: (index: number) => void;
   keyColors?: RgbColor[];
   subtitleMap?: Record<number, string>;
+  paintMode?: boolean;
 }
 
 const UNIT = 38;
@@ -16,6 +17,7 @@ export function KeyboardMatrix108({
   onSelectKey,
   keyColors,
   subtitleMap,
+  paintMode = false,
 }: KeyboardMatrix108Props) {
   const width = 22.6 * UNIT + 4;
   const height = 6.25 * UNIT + 4;
@@ -24,7 +26,7 @@ export function KeyboardMatrix108({
     <div className="kb-wrap">
       <div
         className="kb-canvas"
-        style={{ width, height }}
+        style={{ width, height, touchAction: paintMode ? "none" : undefined }}
         role="group"
         aria-label="Akko 5108B 108 键布局"
       >
@@ -56,7 +58,22 @@ export function KeyboardMatrix108({
                 height: h,
                 ...bgStyle,
               }}
-              onClick={() => onSelectKey(key.index)}
+              onPointerDown={
+                paintMode
+                  ? (e) => {
+                      if (e.button !== 0) return;
+                      onSelectKey(key.index);
+                    }
+                  : undefined
+              }
+              onPointerEnter={
+                paintMode
+                  ? (e) => {
+                      if (e.buttons === 1) onSelectKey(key.index);
+                    }
+                  : undefined
+              }
+              onClick={paintMode ? undefined : () => onSelectKey(key.index)}
               title={`${key.label} (索引 ${key.index})${sub ? ` · ${sub}` : ""}`}
               aria-label={`按键 ${key.label}${sub ? `，当前绑定 ${sub}` : ""}`}
               aria-pressed={isSelected}

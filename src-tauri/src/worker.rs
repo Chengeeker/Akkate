@@ -50,6 +50,13 @@ struct DeviceErrorPayload {
     message: String,
 }
 
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AkkoSyncPayload {
+    status: &'static str,
+    message: Option<String>,
+}
+
 #[derive(Clone)]
 pub struct AkkoWorker {
     inner: Arc<(Mutex<AkkoQueue>, Condvar)>,
@@ -160,12 +167,26 @@ impl AkkoWorker {
 
                 if let Some(work) = batch {
                     let state = app.state::<AppState>();
+                    let _ = app.emit(
+                        "akko-sync",
+                        AkkoSyncPayload {
+                            status: "syncing",
+                            message: None,
+                        },
+                    );
                     let _guard = state.akko_lock.lock().unwrap();
 
                     if driver.is_none() {
                         match AkkoDriver::open() {
                             Ok(d) => driver = Some(d),
                             Err(e) => {
+                                let _ = app.emit(
+                                    "akko-sync",
+                                    AkkoSyncPayload {
+                                        status: "error",
+                                        message: Some(e.clone()),
+                                    },
+                                );
                                 emit_error_once(&app, &mut last_error_msg, e);
                                 continue;
                             }
@@ -210,12 +231,27 @@ impl AkkoWorker {
                     }
 
                     drop(_guard);
+                    state.mark_user_activity();
 
                     if let Some(e) = write_err {
                         driver = None;
+                        let _ = app.emit(
+                            "akko-sync",
+                            AkkoSyncPayload {
+                                status: "error",
+                                message: Some(e.clone()),
+                            },
+                        );
                         emit_error_once(&app, &mut last_error_msg, e);
                     } else {
                         last_error_msg = None;
+                        let _ = app.emit(
+                            "akko-sync",
+                            AkkoSyncPayload {
+                                status: "synced",
+                                message: None,
+                            },
+                        );
                         let (lock, _) = &*inner;
                         let mut q = lock.lock().unwrap();
                         if !q.has_pending() {

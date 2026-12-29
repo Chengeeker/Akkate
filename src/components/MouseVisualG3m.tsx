@@ -20,8 +20,7 @@ export function MouseVisualG3m({
         justifyContent: "center",
         padding: "16px 12px",
         borderRadius: 12,
-        background: "var(--md-surface-container-lowest)",
-        border: "1px solid var(--md-card-outline)",
+        background: "var(--md-surface-container)",
         gap: 10,
       }}
     >
@@ -90,7 +89,7 @@ export function MouseVisualG3m({
               height: 10,
               borderRadius: 999,
               background: connected ? ledColor : "var(--md-outline)",
-              border: "1px solid var(--md-card-outline)",
+              boxShadow: "inset 0 0 0 1px rgba(128,128,128,0.28)",
             }}
           />
           {connected ? `${activeDpi} DPI` : "离线"}

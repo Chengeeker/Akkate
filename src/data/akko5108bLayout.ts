@@ -244,6 +244,57 @@ export function keycodeLabel(code: number): string {
   return HID_KEY_OPTIONS.find((k) => k.code === code)?.label ?? `0x${code.toString(16).toUpperCase()}`;
 }
 
+export function domCodeToHid(code: string): number | null {
+  if (/^Key[A-Z]$/.test(code)) {
+    return 0x04 + (code.charCodeAt(3) - 65);
+  }
+  if (/^Digit[1-9]$/.test(code)) {
+    return 0x1e + (code.charCodeAt(5) - 49);
+  }
+  if (code === "Digit0") return 0x27;
+  if (/^F([1-9]|1[0-2])$/.test(code)) {
+    return 0x3a + (Number(code.slice(1)) - 1);
+  }
+  const map: Record<string, number> = {
+    Enter: 0x28,
+    Escape: 0x29,
+    Backspace: 0x2a,
+    Tab: 0x2b,
+    Space: 0x2c,
+    Minus: 0x2d,
+    Equal: 0x2e,
+    BracketLeft: 0x2f,
+    BracketRight: 0x30,
+    Backslash: 0x31,
+    Semicolon: 0x33,
+    Quote: 0x34,
+    Backquote: 0x35,
+    Comma: 0x36,
+    Period: 0x37,
+    Slash: 0x38,
+    CapsLock: 0x39,
+    Insert: 0x49,
+    Home: 0x4a,
+    PageUp: 0x4b,
+    Delete: 0x4c,
+    End: 0x4d,
+    PageDown: 0x4e,
+    ArrowRight: 0x4f,
+    ArrowLeft: 0x50,
+    ArrowDown: 0x51,
+    ArrowUp: 0x52,
+    ControlLeft: 0xe0,
+    ShiftLeft: 0xe1,
+    AltLeft: 0xe2,
+    MetaLeft: 0xe3,
+    ControlRight: 0xe4,
+    ShiftRight: 0xe5,
+    AltRight: 0xe6,
+    MetaRight: 0xe7,
+  };
+  return map[code] ?? null;
+}
+
 export function rgbToHex(r: number, g: number, b: number): string {
   return (
     "#" +

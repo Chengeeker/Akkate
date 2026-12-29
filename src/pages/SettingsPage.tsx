@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { enable, disable } from "@tauri-apps/plugin-autostart";
 import { ArrowLeft, ChevronRight, Palette, MonitorCog, ShieldCheck } from "lucide-react";
 import { isTauri } from "../api/bridge";
@@ -8,6 +8,7 @@ import type { AppSettings, OverviewState } from "../types";
 interface SettingsPageProps {
   settings: AppSettings;
   overview: OverviewState;
+  resetTick?: number;
   onSaveSettings: (next: AppSettings) => Promise<void>;
   onNotify: (msg: string, isError?: boolean) => void;
 }
@@ -19,11 +20,16 @@ const HEX_RE = /^#[0-9a-fA-F]{6}$/;
 export function SettingsPage({
   settings,
   overview,
+  resetTick = 0,
   onSaveSettings,
   onNotify,
 }: SettingsPageProps) {
   const [view, setView] = useState<SettingsView>("hub");
   const [hexDraft, setHexDraft] = useState(settings.customSeedHex || "#3E6837");
+
+  useEffect(() => {
+    if (resetTick > 0) setView("hub");
+  }, [resetTick]);
 
   const activePalette = settings.palette || "sage";
   const fontScale = settings.fontScale || 100;

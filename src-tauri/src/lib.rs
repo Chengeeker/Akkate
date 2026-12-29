@@ -72,6 +72,29 @@ fn show_fatal_error(msg: &str) {
     eprintln!("Akkate 启动失败: {msg}");
 }
 
+#[cfg(windows)]
+fn apply_win11_rounded_corners(window: &tauri::WebviewWindow) {
+    use std::ffi::c_void;
+    use windows_sys::Win32::Graphics::Dwm::{
+        DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
+    };
+
+    if let Ok(hwnd) = window.hwnd() {
+        let pref: u32 = DWMWCP_ROUND as u32;
+        unsafe {
+            let _ = DwmSetWindowAttribute(
+                hwnd.0 as windows_sys::Win32::Foundation::HWND,
+                DWMWA_WINDOW_CORNER_PREFERENCE as u32,
+                &pref as *const u32 as *const c_void,
+                std::mem::size_of::<u32>() as u32,
+            );
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn apply_win11_rounded_corners(_window: &tauri::WebviewWindow) {}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -126,13 +149,17 @@ pub fn run() {
                 win_builder = win_builder.icon(icon.clone())?;
             }
 
-            if let Err(err) = win_builder.build() {
-                let msg = format!(
-                    "创建主窗口失败：{err}\n\n请确认系统已安装 Microsoft Edge WebView2 Runtime，并避免在只读或受限低完整性目录中直接运行。"
-                );
-                show_fatal_error(&msg);
-                return Err(Box::new(err));
-            }
+            let main_window = match win_builder.build() {
+                Ok(w) => w,
+                Err(err) => {
+                    let msg = format!(
+                        "创建主窗口失败：{err}\n\n请确认系统已安装 Microsoft Edge WebView2 Runtime，并避免在只读或受限低完整性目录中直接运行。"
+                    );
+                    show_fatal_error(&msg);
+                    return Err(Box::new(err));
+                }
+            };
+            apply_win11_rounded_corners(&main_window);
 
             let handle = app.handle().clone();
             if let Err(err) = tray::setup_tray(&handle) {

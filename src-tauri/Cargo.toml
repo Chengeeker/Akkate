@@ -26,6 +26,7 @@ thiserror = "2"
 windows-sys = { version = "0.59", features = [
   "Win32_Devices_HumanInterfaceDevice",
   "Win32_Devices_DeviceAndDriverInstallation",
+  "Win32_Graphics_Dwm",
   "Win32_Storage_FileSystem",
   "Win32_Foundation",
   "Win32_Security",
