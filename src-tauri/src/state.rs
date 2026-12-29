@@ -149,14 +149,41 @@ impl AppState {
     }
 }
 
-fn resolve_settings_path() -> PathBuf {
-    if let Ok(appdata) = std::env::var("APPDATA") {
-        PathBuf::from(appdata).join("Akkate").join("settings.json")
-    } else if let Ok(home) = std::env::var("HOME") {
-        PathBuf::from(home).join(".config").join("akkate").join("settings.json")
-    } else {
-        PathBuf::from("akkate-settings.json")
+fn dir_is_writable(dir: &std::path::Path) -> bool {
+    if fs::create_dir_all(dir).is_err() {
+        return false;
     }
+    let probe = dir.join(".akkate_write_probe");
+    match fs::write(&probe, b"ok") {
+        Ok(()) => {
+            let _ = fs::remove_file(&probe);
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+fn resolve_settings_path() -> PathBuf {
+    let mut candidates = Vec::new();
+    if let Ok(appdata) = std::env::var("APPDATA") {
+        candidates.push(PathBuf::from(appdata).join("Akkate"));
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        candidates.push(PathBuf::from(home).join(".config").join("akkate"));
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(parent) = exe.parent() {
+            candidates.push(parent.join("data"));
+        }
+    }
+    candidates.push(std::env::temp_dir().join("Akkate"));
+
+    for dir in candidates {
+        if dir_is_writable(&dir) {
+            return dir.join("settings.json");
+        }
+    }
+    std::env::temp_dir().join("Akkate").join("settings.json")
 }
 
 fn load_settings(path: &PathBuf) -> AppSettings {

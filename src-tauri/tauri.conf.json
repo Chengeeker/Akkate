@@ -13,6 +13,7 @@
     "windows": [
       {
         "label": "main",
+        "create": false,
         "title": "Akkate",
         "width": 1140,
         "height": 760,

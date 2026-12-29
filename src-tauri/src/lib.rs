@@ -5,10 +5,71 @@ mod state;
 mod tray;
 
 use state::AppState;
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::Duration;
-use tauri::{Manager, WindowEvent};
+use tauri::{Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_autostart::MacosLauncher;
+
+fn dir_is_writable(dir: &Path) -> bool {
+    if fs::create_dir_all(dir).is_err() {
+        return false;
+    }
+    let probe = dir.join(".akkate_write_probe");
+    match fs::write(&probe, b"ok") {
+        Ok(()) => {
+            let _ = fs::remove_file(&probe);
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+fn resolve_writable_webview_dir<R: tauri::Runtime>(app: &tauri::App<R>) -> PathBuf {
+    let mut candidates = Vec::new();
+    if let Ok(dir) = app.path().app_local_data_dir() {
+        candidates.push(dir);
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(parent) = exe.parent() {
+            candidates.push(parent.join("data").join("webview"));
+        }
+    }
+    candidates.push(std::env::temp_dir().join("Akkate").join("webview"));
+
+    for dir in &candidates {
+        if dir_is_writable(dir) {
+            return dir.clone();
+        }
+    }
+    std::env::temp_dir().join("Akkate").join("webview")
+}
+
+#[cfg(windows)]
+fn show_fatal_error(msg: &str) {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    use std::ptr::null_mut;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
+
+    let title: Vec<u16> = OsStr::new("Akkate 启动失败")
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let body: Vec<u16> = OsStr::new(msg)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    unsafe {
+        MessageBoxW(null_mut(), body.as_ptr(), title.as_ptr(), MB_OK | MB_ICONERROR);
+    }
+}
+
+#[cfg(not(windows))]
+fn show_fatal_error(msg: &str) {
+    eprintln!("Akkate 启动失败: {msg}");
+}
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -47,8 +108,35 @@ pub fn run() {
             commands::read_text_file,
         ])
         .setup(|app| {
+            let start_minimized = std::env::args().any(|a| a == "--minimized");
+            let webview_dir = resolve_writable_webview_dir(app);
+
+            let mut win_builder =
+                WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
+                    .title("Akkate")
+                    .inner_size(1140.0, 760.0)
+                    .min_inner_size(760.0, 560.0)
+                    .center()
+                    .decorations(true)
+                    .data_directory(webview_dir)
+                    .visible(!start_minimized);
+
+            if let Some(icon) = app.default_window_icon() {
+                win_builder = win_builder.icon(icon.clone())?;
+            }
+
+            if let Err(err) = win_builder.build() {
+                let msg = format!(
+                    "创建主窗口失败：{err}\n\n请确认系统已安装 Microsoft Edge WebView2 Runtime，并避免在只读或受限低完整性目录中直接运行。"
+                );
+                show_fatal_error(&msg);
+                return Err(Box::new(err));
+            }
+
             let handle = app.handle().clone();
-            tray::setup_tray(&handle)?;
+            if let Err(err) = tray::setup_tray(&handle) {
+                eprintln!("系统托盘初始化失败（不影响主窗口使用）: {err}");
+            }
 
             let poll_handle = handle.clone();
             thread::spawn(move || loop {
@@ -61,11 +149,6 @@ pub fn run() {
                 thread::sleep(Duration::from_secs(interval as u64));
             });
 
-            if std::env::args().any(|a| a == "--minimized") {
-                if let Some(window) = app.get_webview_window("main") {
-                    let _ = window.hide();
-                }
-            }
             Ok(())
         })
         .on_window_event(|window, event| {
