@@ -27,7 +27,6 @@ pub mod read_cmd {
 pub mod write_cmd {
     pub const PROFILE: u8 = 0x06;
     pub const KEY_MAPPING_PERSISTENT: u8 = 0x09;
-    pub const KEY_MAPPING_LIVE: u8 = 0x0B;
     pub const MACRO: u8 = 0x15;
     pub const ACTIVE_STAGE: u8 = 0x28;
     pub const POLLING_RATE: u8 = 0x29;
@@ -466,6 +465,7 @@ fn parse_hex_rgb(hex: &str) -> Result<[u8; 3], String> {
 }
 
 pub type ProfileUpdate = ([u8; PROFILE_LEN], Option<(u8, u8)>);
+pub type ButtonsWriteResult = (Vec<G3mButtonSlot>, HashMap<u8, [u8; 3]>);
 
 pub fn apply_edit(
     profile: &[u8; PROFILE_LEN],
@@ -798,7 +798,7 @@ impl HecateDriver {
         &self,
         single_edit: Option<(u8, [u8; 3])>,
         overrides: &HashMap<u8, [u8; 3]>,
-    ) -> Result<(Vec<G3mButtonSlot>, HashMap<u8, [u8; 3]>), String> {
+    ) -> Result<ButtonsWriteResult, String> {
         let (slots, chunk_len, factory) = self.with_session(|| self.read_keymap_raw())?;
         if let Some((slot, _)) = single_edit {
             if slot as usize >= slots {
