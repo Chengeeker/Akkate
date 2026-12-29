@@ -268,11 +268,13 @@ fn parse_hex_rgb(hex: &str) -> Result<[u8; 3], String> {
     Ok([r, g, b])
 }
 
+pub type ProfileUpdate = ([u8; PROFILE_LEN], Option<(u8, u8)>);
+
 pub fn apply_edit(
     profile: &[u8; PROFILE_LEN],
     current: &G3mProSettings,
     edit: &G3mProEdit,
-) -> Result<([u8; PROFILE_LEN], Option<(u8, u8)>), String> {
+) -> Result<ProfileUpdate, String> {
     let mut updated = *profile;
     let mut runtime = None;
 

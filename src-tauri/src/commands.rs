@@ -19,18 +19,12 @@ pub fn refresh_devices_internal<R: Runtime>(app: &AppHandle<R>) -> OverviewState
 
     let keyboard = {
         let _guard = state.akko_lock.lock().unwrap();
-        match AkkoDriver::open().and_then(|d| d.read_status()) {
-            Ok(status) => Some(status),
-            Err(_) => None,
-        }
+        AkkoDriver::open().and_then(|d| d.read_status()).ok()
     };
 
     let mouse = {
         let _guard = state.hecate_lock.lock().unwrap();
-        match HecateDriver::open().and_then(|d| d.read_status()) {
-            Ok(status) => Some(status),
-            Err(_) => None,
-        }
+        HecateDriver::open().and_then(|d| d.read_status()).ok()
     };
 
     let overview = OverviewState {

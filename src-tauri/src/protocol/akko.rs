@@ -328,7 +328,9 @@ pub fn decode_userpic_pages(pages: &[[u8; 64]; USERPIC_PAGE_COUNT]) -> Vec<RgbCo
         let take = remaining.min(USERPIC_CHUNK_BYTES);
         flat.extend_from_slice(&page[..take]);
     }
-    flat.chunks_exact(3)
+    flat.as_chunks::<3>()
+        .0
+        .iter()
         .map(|rgb| RgbColor {
             r: rgb[0],
             g: rgb[1],
