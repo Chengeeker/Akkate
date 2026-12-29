@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { AKKO_5108B_KEYS, isDefaultBindingLabel, rgbToHex } from "../data/akko5108bLayout";
 import type { RgbColor } from "../types";
 
@@ -25,7 +25,7 @@ export function KeyboardMatrix108({
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const [unit, setUnit] = useState(48);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = wrapRef.current;
     if (!el) return;
     const measure = () => {

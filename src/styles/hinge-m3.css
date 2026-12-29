@@ -1352,9 +1352,18 @@ select:focus-visible,
   color: var(--md-on-surface-variant);
 }
 
+.kb-toolbar-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  min-height: 44px;
+}
+
 .key-picker-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(76px, 1fr));
+  display: flex;
+  flex-wrap: wrap;
   gap: 8px;
 }
 
@@ -1365,8 +1374,14 @@ select:focus-visible,
 }
 
 .picker-btn {
-  min-height: 42px;
-  padding: 0 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  white-space: nowrap;
+  min-width: 58px;
+  min-height: 40px;
+  padding: 0 14px;
   border: none;
   border-radius: var(--hinge-radius);
   background: var(--md-surface-container-high);

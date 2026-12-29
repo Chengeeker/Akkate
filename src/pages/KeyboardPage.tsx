@@ -76,8 +76,10 @@ export function KeyboardPage({ status, busy, onStatusUpdate, onNotify }: Keyboar
   const [paintColor, setPaintColor] = useState("#3e6837");
   const [eraseMode, setEraseMode] = useState(false);
   const [keyColors, setKeyColors] = useState<RgbColor[]>(() =>
-    Array.from({ length: 114 }, () => ({ r: 255, g: 255, b: 255 }))
+    Array.from({ length: 114 }, () => ({ r: 0, g: 0, b: 0 }))
   );
+  const userpicCacheRef = useRef<Record<number, RgbColor[]>>({});
+  const keymapCacheRef = useRef<Record<string, KeyBinding[]>>({});
 
   // Keymap & Fn
   const [mapProfile, setMapProfile] = useState(status?.activeProfile ?? 0);
@@ -252,13 +254,29 @@ export function KeyboardPage({ status, busy, onStatusUpdate, onNotify }: Keyboar
   useEffect(() => {
     if (!connected) return;
     if (tab === "userpic") {
-      api.akkoReadUserpic(picSlot).then(setKeyColors).catch((e) => onNotify(String(e), true));
+      const cached = userpicCacheRef.current[picSlot];
+      if (cached) setKeyColors(cached);
+      api
+        .akkoReadUserpic(picSlot)
+        .then((colors) => {
+          userpicCacheRef.current[picSlot] = colors;
+          setKeyColors(colors);
+        })
+        .catch((e) => onNotify(String(e), true));
     } else if (tab === "keymap") {
+      const cacheKey = `${mapLayer}:${mapProfile}`;
+      const cached = keymapCacheRef.current[cacheKey];
+      if (cached) setBindings(cached);
       const loader =
         mapLayer === "base"
           ? api.akkoReadKeymap(mapProfile)
           : api.akkoReadFnLayer(mapLayer === "fn_win" ? 0 : 1, mapProfile);
-      loader.then(setBindings).catch((e) => onNotify(String(e), true));
+      loader
+        .then((list) => {
+          keymapCacheRef.current[cacheKey] = list;
+          setBindings(list);
+        })
+        .catch((e) => onNotify(String(e), true));
     } else if (tab === "macro") {
       api
         .akkoReadMacro(macroSlot)
@@ -366,13 +384,18 @@ export function KeyboardPage({ status, busy, onStatusUpdate, onNotify }: Keyboar
       raw = [0, 0, 0, 0];
     }
     try {
+      const cacheKey = `${mapLayer}:${mapProfile}`;
       if (mapLayer === "base") {
         await api.akkoSetKey(mapProfile, selectedKey, 0, raw);
-        setBindings(await api.akkoReadKeymap(mapProfile));
+        const list = await api.akkoReadKeymap(mapProfile);
+        keymapCacheRef.current[cacheKey] = list;
+        setBindings(list);
       } else {
         const sys = mapLayer === "fn_win" ? 0 : 1;
         await api.akkoSetFnKey(sys, mapProfile, selectedKey, raw);
-        setBindings(await api.akkoReadFnLayer(sys, mapProfile));
+        const list = await api.akkoReadFnLayer(sys, mapProfile);
+        keymapCacheRef.current[cacheKey] = list;
+        setBindings(list);
       }
       onNotify("按键映射已写入键盘");
     } catch (e) {
@@ -768,139 +791,146 @@ export function KeyboardPage({ status, busy, onStatusUpdate, onNotify }: Keyboar
         </>
       )}
 
-      {tab === "userpic" && (
+      {(tab === "userpic" || tab === "keymap") && (
         <section className="m3-card">
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
-            <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
-              <div className="segmented" role="group" aria-label="自定义灯光槽位">
-                {[0, 1, 2, 3].map((slot) => (
+          {tab === "userpic" ? (
+            <div className="kb-toolbar-row">
+              <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+                <div className="segmented" role="group" aria-label="自定义灯光槽位">
+                  {[0, 1, 2, 3].map((slot) => (
+                    <button
+                      key={slot}
+                      type="button"
+                      className={picSlot === slot ? "active" : ""}
+                      onClick={() => setPicSlot(slot)}
+                    >
+                      槽位 {slot + 1}
+                    </button>
+                  ))}
+                </div>
+                <input
+                  type="color"
+                  className="color-input"
+                  aria-label="画笔颜色"
+                  value={paintColor}
+                  onChange={(e) => setPaintColor(e.target.value)}
+                />
+                {SWATCHES.map((hex) => (
                   <button
-                    key={slot}
+                    key={hex}
                     type="button"
-                    className={picSlot === slot ? "active" : ""}
-                    onClick={() => setPicSlot(slot)}
-                  >
-                    槽位 {slot + 1}
-                  </button>
+                    className={`swatch ${paintColor === hex ? "active" : ""}`}
+                    style={{ background: hex }}
+                    onClick={() => setPaintColor(hex)}
+                    aria-label={`画笔 ${hex}`}
+                  />
                 ))}
               </div>
-              <input
-                type="color"
-                className="color-input"
-                aria-label="画笔颜色"
-                value={paintColor}
-                onChange={(e) => setPaintColor(e.target.value)}
-              />
-              {SWATCHES.map((hex) => (
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
                 <button
-                  key={hex}
                   type="button"
-                  className={`swatch ${paintColor === hex ? "active" : ""}`}
-                  style={{ background: hex }}
-                  onClick={() => setPaintColor(hex)}
-                  aria-label={`画笔 ${hex}`}
-                />
-              ))}
+                  className={`btn btn-sm ${eraseMode ? "btn-filled" : "btn-outlined"}`}
+                  onClick={() => setEraseMode((v) => !v)}
+                >
+                  <Eraser size={15} /> {eraseMode ? "橡皮擦已开启" : "橡皮擦 (熄灭)"}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-outlined btn-sm"
+                  onClick={() => {
+                    const c = hexToRgb(paintColor);
+                    setEraseMode(false);
+                    const next = Array.from({ length: 114 }, () => ({ ...c }));
+                    userpicCacheRef.current[picSlot] = next;
+                    setKeyColors(next);
+                  }}
+                >
+                  全部填充
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-outlined btn-sm"
+                  onClick={() => {
+                    const next = Array.from({ length: 114 }, () => ({ r: 0, g: 0, b: 0 }));
+                    userpicCacheRef.current[picSlot] = next;
+                    setKeyColors(next);
+                  }}
+                >
+                  全部清空
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-filled btn-sm"
+                  disabled={busy || !connected}
+                  onClick={async () => {
+                    try {
+                      await api.akkoSetUserpic(picSlot, keyColors);
+                      userpicCacheRef.current[picSlot] = keyColors;
+                      const s = await api.akkoSetLed({ ...ledDraft, mode: 13, userpicSlot: picSlot });
+                      onStatusUpdate(s);
+                      onNotify(`已保存并启用自定义单键灯光（槽位 ${picSlot + 1}）`);
+                    } catch (e) {
+                      onNotify(String(e), true);
+                    }
+                  }}
+                >
+                  写入并启用
+                </button>
+              </div>
             </div>
-            <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-              <button
-                type="button"
-                className={`btn btn-sm ${eraseMode ? "btn-filled" : "btn-outlined"}`}
-                onClick={() => setEraseMode((v) => !v)}
+          ) : (
+            <div className="kb-toolbar-row">
+              <div className="segmented" role="group" aria-label="按键层">
+                <button type="button" className={mapLayer === "base" ? "active" : ""} onClick={() => setMapLayer("base")}>
+                  标准层
+                </button>
+                <button type="button" className={mapLayer === "fn_win" ? "active" : ""} onClick={() => setMapLayer("fn_win")}>
+                  Fn 层 (Win)
+                </button>
+                <button type="button" className={mapLayer === "fn_mac" ? "active" : ""} onClick={() => setMapLayer("fn_mac")}>
+                  Fn 层 (Mac)
+                </button>
+              </div>
+              <select
+                className="m3-select"
+                value={mapProfile}
+                onChange={(e) => setMapProfile(Number(e.target.value))}
+                aria-label="目标配置"
               >
-                <Eraser size={15} /> {eraseMode ? "橡皮擦已开启" : "橡皮擦 (熄灭)"}
-              </button>
-              <button
-                type="button"
-                className="btn btn-outlined btn-sm"
-                onClick={() => {
-                  const c = hexToRgb(paintColor);
-                  setEraseMode(false);
-                  setKeyColors(Array.from({ length: 114 }, () => ({ ...c })));
-                }}
-              >
-                全部填充
-              </button>
-              <button
-                type="button"
-                className="btn btn-outlined btn-sm"
-                onClick={() => setKeyColors(Array.from({ length: 114 }, () => ({ r: 0, g: 0, b: 0 })))}
-              >
-                全部清空
-              </button>
-              <button
-                type="button"
-                className="btn btn-filled btn-sm"
-                disabled={busy || !connected}
-                onClick={async () => {
-                  try {
-                    await api.akkoSetUserpic(picSlot, keyColors);
-                    const s = await api.akkoSetLed({ ...ledDraft, mode: 13, userpicSlot: picSlot });
-                    onStatusUpdate(s);
-                    onNotify(`已保存并启用自定义单键灯光（槽位 ${picSlot + 1}）`);
-                  } catch (e) {
-                    onNotify(String(e), true);
+                {[0, 1, 2, 3].map((p) => (
+                  <option key={p} value={p}>配置 {p + 1}</option>
+                ))}
+              </select>
+            </div>
+          )}
+
+          <KeyboardMatrix108
+            selectedIndex={tab === "keymap" ? selectedKey : null}
+            keyColors={tab === "userpic" ? keyColors : undefined}
+            subtitleMap={tab === "keymap" ? subtitleMap : undefined}
+            paintMode={tab === "userpic"}
+            isFnLayer={tab === "keymap" && mapLayer !== "base"}
+            onSelectKey={
+              tab === "userpic"
+                ? (idx) => {
+                    const c = eraseMode ? { r: 0, g: 0, b: 0 } : hexToRgb(paintColor);
+                    setKeyColors((prev) => {
+                      const next = prev.slice();
+                      next[idx] = c;
+                      userpicCacheRef.current[picSlot] = next;
+                      return next;
+                    });
                   }
-                }}
-              >
-                写入并启用
-              </button>
-            </div>
-          </div>
-
-          <KeyboardMatrix108
-            selectedIndex={null}
-            keyColors={keyColors}
-            paintMode
-            onSelectKey={(idx) => {
-              const c = eraseMode ? { r: 0, g: 0, b: 0 } : hexToRgb(paintColor);
-              setKeyColors((prev) => {
-                const next = prev.slice();
-                next[idx] = c;
-                return next;
-              });
-            }}
-          />
-          <p className="caption" style={{ margin: 0 }}>
-            已点亮按键显示柔和底色与底部 RGB 灯条，熄灭按键保持与改键页一致的 M3 键帽样式；点击或拖动即可涂抹，完成后点「写入并启用」。
-          </p>
-        </section>
-      )}
-
-      {tab === "keymap" && (
-        <section className="m3-card">
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
-            <div className="segmented" role="group" aria-label="按键层">
-              <button type="button" className={mapLayer === "base" ? "active" : ""} onClick={() => setMapLayer("base")}>
-                标准层
-              </button>
-              <button type="button" className={mapLayer === "fn_win" ? "active" : ""} onClick={() => setMapLayer("fn_win")}>
-                Fn 层 (Win)
-              </button>
-              <button type="button" className={mapLayer === "fn_mac" ? "active" : ""} onClick={() => setMapLayer("fn_mac")}>
-                Fn 层 (Mac)
-              </button>
-            </div>
-            <select
-              className="m3-select"
-              value={mapProfile}
-              onChange={(e) => setMapProfile(Number(e.target.value))}
-              aria-label="目标配置"
-            >
-              {[0, 1, 2, 3].map((p) => (
-                <option key={p} value={p}>配置 {p + 1}</option>
-              ))}
-            </select>
-          </div>
-
-          <KeyboardMatrix108
-            selectedIndex={selectedKey}
-            onSelectKey={setSelectedKey}
-            subtitleMap={subtitleMap}
-            isFnLayer={mapLayer !== "base"}
+                : setSelectedKey
+            }
           />
 
-          <div className="remap-workbench">
+          {tab === "userpic" ? (
+            <p className="caption" style={{ margin: 0 }}>
+              已点亮按键显示柔和底色与底部 RGB 灯条，熄灭按键保持与改键页一致的 M3 键帽样式；点击或拖动即可涂抹，完成后点「写入并启用」。
+            </p>
+          ) : (
+            <div className="remap-workbench">
             <div className="remap-summary">
               <div className="remap-flow">
                 <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
@@ -1100,6 +1130,7 @@ export function KeyboardPage({ status, busy, onStatusUpdate, onNotify }: Keyboar
               </div>
             )}
           </div>
+          )}
         </section>
       )}
 
