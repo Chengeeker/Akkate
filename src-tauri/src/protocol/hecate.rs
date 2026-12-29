@@ -746,8 +746,8 @@ impl HecateDriver {
 
 fn parse_button_slots(table: &[u8]) -> Vec<G3mButtonSlot> {
     let mut out = Vec::new();
-    for (idx, chunk) in table.chunks_exact(3).enumerate() {
-        let raw = [chunk[0], chunk[1], chunk[2]];
+    for (idx, chunk) in table.as_chunks::<3>().0.iter().enumerate() {
+        let raw = *chunk;
         if idx < G3M_SLOT_NAMES.len() || raw != [0, 0, 0] {
             let name = G3M_SLOT_NAMES
                 .get(idx)
