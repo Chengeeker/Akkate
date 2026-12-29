@@ -1,8 +1,10 @@
 use crate::protocol::akko::{
-    AkkoDriver, AkkoLedParams, AkkoSleepTimes, AkkoStatus, KeyBinding, MacroDefinition, RgbColor,
+    AkkoDriver, AkkoKbOptions, AkkoLedParams, AkkoSleepTimes, AkkoStatus, KeyBinding,
+    MacroDefinition, RgbColor,
 };
-use crate::protocol::hecate::{edit_resilient, G3mProEdit, G3mProStatus, HecateDriver};
+use crate::protocol::hecate::{edit_resilient, G3mButtonSlot, G3mProEdit, G3mProStatus, HecateDriver};
 use crate::state::{AppSettings, AppState, OverviewState, QuickPreset};
+use crate::sys_mouse::{read_system_mouse_settings, write_system_mouse_settings, SystemMouseSettings};
 use crate::tray::update_tray;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Manager, Runtime, State};
@@ -87,6 +89,9 @@ pub fn akko_set_led(
     params: AkkoLedParams,
 ) -> Result<AkkoStatus, String> {
     state.mark_user_activity();
+    if params.mode != 20 && params.mode != 22 {
+        state.audio_viz.stop();
+    }
     let status = update_optimistic_keyboard(&app, &state, |kb| kb.led = params.clone())?;
     state.akko_worker.enqueue_led(params);
     Ok(status)
@@ -142,6 +147,121 @@ pub fn akko_set_sleep(
     let status = update_optimistic_keyboard(&app, &state, |kb| kb.sleep = sleep.clone())?;
     state.akko_worker.enqueue_sleep(sleep);
     Ok(status)
+}
+
+#[tauri::command]
+pub fn akko_set_report_rate(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    rate_hz: u16,
+) -> Result<AkkoStatus, String> {
+    if !matches!(rate_hz, 125 | 250 | 500 | 1000) {
+        return Err("键盘回报率仅支持 125 / 250 / 500 / 1000 Hz".to_string());
+    }
+    state.mark_user_activity();
+    let status = update_optimistic_keyboard(&app, &state, |kb| kb.polling_rate_hz = rate_hz)?;
+    state
+        .akko_worker
+        .enqueue_report_rate(status.active_profile, rate_hz);
+    Ok(status)
+}
+
+#[tauri::command]
+pub fn akko_set_kb_options(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    options: AkkoKbOptions,
+) -> Result<AkkoStatus, String> {
+    state.mark_user_activity();
+    let status = update_optimistic_keyboard(&app, &state, |kb| kb.options = options.clone())?;
+    state
+        .akko_worker
+        .enqueue_kb_options(status.active_profile, options);
+    Ok(status)
+}
+
+#[tauri::command]
+pub fn akko_factory_reset(app: AppHandle, state: State<'_, AppState>) -> Result<OverviewState, String> {
+    state.mark_user_activity();
+    state.audio_viz.stop();
+    {
+        let _guard = state.akko_lock.lock().unwrap();
+        AkkoDriver::open()?.factory_reset()?;
+    }
+    Ok(refresh_devices_internal(&app, false))
+}
+
+#[tauri::command]
+pub fn akko_set_music_viz(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    enabled: bool,
+    mode: u8,
+    style: u8,
+    brightness: u8,
+) -> Result<bool, String> {
+    state.mark_user_activity();
+    if enabled {
+        state.audio_viz.start(app, mode, style, brightness)?;
+        Ok(true)
+    } else {
+        state.audio_viz.stop();
+        Ok(false)
+    }
+}
+
+#[tauri::command]
+pub fn akko_get_music_viz(state: State<'_, AppState>) -> bool {
+    state.audio_viz.is_running()
+}
+
+#[tauri::command]
+pub fn hecate_read_buttons(state: State<'_, AppState>) -> Result<Vec<G3mButtonSlot>, String> {
+    let _guard = state.hecate_lock.lock().unwrap();
+    HecateDriver::open()?.read_buttons()
+}
+
+#[tauri::command]
+pub fn hecate_set_button(
+    state: State<'_, AppState>,
+    slot: u8,
+    raw: [u8; 3],
+) -> Result<Vec<G3mButtonSlot>, String> {
+    state.mark_user_activity();
+    let _guard = state.hecate_lock.lock().unwrap();
+    HecateDriver::open()?.set_button_verified(slot, raw)
+}
+
+#[tauri::command]
+pub fn hecate_factory_reset(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<G3mProStatus, String> {
+    state.mark_user_activity();
+    let status = {
+        let _guard = state.hecate_lock.lock().unwrap();
+        HecateDriver::open()?.restore_factory_profile()?
+    };
+    let mut ov = state.overview.lock().unwrap();
+    ov.mouse = Some(status.clone());
+    ov.updated_at_ms = now_ms();
+    let snap = ov.clone();
+    drop(ov);
+    update_tray(&app, &snap);
+    let _ = app.emit("devices-updated", &snap);
+    Ok(status)
+}
+
+#[tauri::command]
+pub fn get_system_mouse_settings() -> Result<SystemMouseSettings, String> {
+    read_system_mouse_settings()
+}
+
+#[tauri::command]
+pub fn set_system_mouse_settings(
+    settings: SystemMouseSettings,
+) -> Result<SystemMouseSettings, String> {
+    write_system_mouse_settings(&settings)
 }
 
 #[tauri::command]

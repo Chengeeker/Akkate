@@ -229,6 +229,10 @@ export default function App() {
                 status={overview.mouse}
                 busy={busy}
                 onEdit={handleMouseEdit}
+                onStatusUpdate={(next) =>
+                  setOverview((prev) => ({ ...prev, mouse: next, updatedAtMs: Date.now() }))
+                }
+                onNotify={notify}
               />
             )}
             {page === "presets" && (

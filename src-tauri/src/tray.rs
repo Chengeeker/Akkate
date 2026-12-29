@@ -142,6 +142,7 @@ fn handle_menu_event<R: Runtime>(app: &AppHandle<R>, id: &str) {
     if id == "show" {
         show_main_window(app);
     } else if id == "quit" {
+        app.state::<AppState>().audio_viz.stop();
         app.exit(0);
     } else if id == "refresh" {
         let handle = app.clone();

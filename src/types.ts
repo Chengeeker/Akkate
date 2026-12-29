@@ -45,6 +45,16 @@ export interface MacroDefinition {
   events: MacroEvent[];
 }
 
+export interface AkkoKbOptions {
+  winLock: boolean;
+  wasdSwap: boolean;
+  ledOff: boolean;
+  sideLedOff: boolean;
+  rawB2: number;
+  rawB3: number;
+  rawB4: number;
+}
+
 export interface AkkoStatus {
   connected: boolean;
   product: string;
@@ -56,6 +66,8 @@ export interface AkkoStatus {
   connectionType: string;
   activeProfile: number;
   debounceMs: number;
+  pollingRateHz: number;
+  options: AkkoKbOptions;
   led: AkkoLedParams;
   sideLed: AkkoLedParams;
   sleep: AkkoSleepTimes;
@@ -142,6 +154,21 @@ export interface DeviceErrorPayload {
 export interface AkkoSyncPayload {
   status: "syncing" | "synced" | "error";
   message?: string | null;
+}
+
+export interface G3mButtonSlot {
+  slot: number;
+  name: string;
+  raw: [number, number, number];
+  kind: "empty" | "mouse" | "dpi_cycle" | "keyboard" | "unknown" | string;
+  label: string;
+}
+
+export interface SystemMouseSettings {
+  pointerSpeed: number;
+  enhancePrecision: boolean;
+  doubleClickMs: number;
+  wheelLines: number;
 }
 
 export interface OverviewState {

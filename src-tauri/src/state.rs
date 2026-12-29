@@ -1,3 +1,4 @@
+use crate::audio_viz::AudioVizController;
 use crate::protocol::akko::{AkkoLedParams, AkkoStatus};
 use crate::protocol::hecate::G3mProStatus;
 use crate::worker::AkkoWorker;
@@ -152,6 +153,7 @@ pub struct AppState {
     pub akko_lock: Mutex<()>,
     pub hecate_lock: Mutex<()>,
     pub akko_worker: AkkoWorker,
+    pub audio_viz: AudioVizController,
     pub last_user_activity_ms: AtomicU64,
     pub settings: Mutex<AppSettings>,
     pub overview: Mutex<OverviewState>,
@@ -166,6 +168,7 @@ impl AppState {
             akko_lock: Mutex::new(()),
             hecate_lock: Mutex::new(()),
             akko_worker: AkkoWorker::new(),
+            audio_viz: AudioVizController::new(),
             last_user_activity_ms: AtomicU64::new(0),
             settings: Mutex::new(settings),
             overview: Mutex::new(OverviewState::default()),

@@ -161,6 +161,10 @@ export const AKKO_LED_EFFECTS: LedEffectDef[] = [
   { id: 17, name: "流星雨", en: "Rain Down" },
   { id: 18, name: "流星", en: "Meteor" },
   { id: 19, name: "单点灭", en: "Reactive Off" },
+  { id: 23, name: "火车", en: "Train" },
+  { id: 24, name: "烟花", en: "Fireworks" },
+  { id: 20, name: "音乐律动·图案", en: "Music Patterns" },
+  { id: 22, name: "音乐律动·柱状", en: "Music Bars" },
 ];
 
 export const HID_KEY_OPTIONS: Array<{ code: number; label: string }> = [

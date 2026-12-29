@@ -1,7 +1,9 @@
+mod audio_viz;
 mod commands;
 mod hid;
 mod protocol;
 mod state;
+mod sys_mouse;
 mod tray;
 mod worker;
 
@@ -115,6 +117,11 @@ pub fn run() {
             commands::akko_set_profile,
             commands::akko_set_debounce,
             commands::akko_set_sleep,
+            commands::akko_set_report_rate,
+            commands::akko_set_kb_options,
+            commands::akko_factory_reset,
+            commands::akko_set_music_viz,
+            commands::akko_get_music_viz,
             commands::akko_read_keymap,
             commands::akko_set_key,
             commands::akko_read_fn_layer,
@@ -125,6 +132,11 @@ pub fn run() {
             commands::akko_set_macro,
             commands::hecate_read_status,
             commands::hecate_edit,
+            commands::hecate_read_buttons,
+            commands::hecate_set_button,
+            commands::hecate_factory_reset,
+            commands::get_system_mouse_settings,
+            commands::set_system_mouse_settings,
             commands::get_settings,
             commands::update_settings,
             commands::apply_preset,

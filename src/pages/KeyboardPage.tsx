@@ -13,6 +13,8 @@ import {
   ArrowRight,
   Search,
   Radio,
+  Music,
+  RotateCcw,
 } from "lucide-react";
 import { api } from "../api/bridge";
 import { KeyboardMatrix108 } from "../components/KeyboardMatrix108";
@@ -105,6 +107,11 @@ export function KeyboardPage({ status, busy, onStatusUpdate, onNotify }: Keyboar
     status?.sleep ?? { idle24gSec: 120, idleBtSec: 120, deep24gSec: 900, deepBtSec: 600 }
   );
   const [debounceDraft, setDebounceDraft] = useState(status?.debounceMs ?? 0);
+  const [musicRunning, setMusicRunning] = useState(false);
+  const [musicMode, setMusicMode] = useState<20 | 22>(22);
+  const [musicStyle, setMusicStyle] = useState<0 | 1 | 2>(0);
+  const [musicBusy, setMusicBusy] = useState(false);
+  const [confirmReset, setConfirmReset] = useState(false);
 
   useEffect(() => {
     if (!status) return;
@@ -116,6 +123,7 @@ export function KeyboardPage({ status, busy, onStatusUpdate, onNotify }: Keyboar
   }, [status]);
 
   useEffect(() => {
+    api.akkoGetMusicViz().then(setMusicRunning).catch(() => {});
     let unlisten: (() => void) | undefined;
     api
       .onAkkoSync((payload) => {
@@ -587,6 +595,93 @@ export function KeyboardPage({ status, busy, onStatusUpdate, onNotify }: Keyboar
                     onClick={() => applyLed({ ...ledDraft, dazzle: !ledDraft.dazzle })}
                   />
                 </label>
+              </div>
+            </div>
+          </section>
+
+          <section className="m3-card">
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+              <div>
+                <h2 className="section-title" style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                  <Music size={17} color="var(--md-primary)" /> 音乐律动（WASAPI 实时采集）
+                </h2>
+                <p className="caption" style={{ margin: "3px 0 0" }}>
+                  捕获当前 Windows 系统播放声音并实时驱动键盘背光跳动，切换普通灯效会自动停止。
+                </p>
+              </div>
+              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                {musicRunning && <span className="badge badge-ok">律动运行中</span>}
+                <button
+                  type="button"
+                  className={`btn btn-sm ${musicRunning ? "btn-danger" : "btn-filled"}`}
+                  disabled={musicBusy || !connected}
+                  onClick={async () => {
+                    setMusicBusy(true);
+                    try {
+                      const next = !musicRunning;
+                      const active = await api.akkoSetMusicViz(
+                        next,
+                        musicMode,
+                        musicStyle,
+                        ledDraft.brightness
+                      );
+                      setMusicRunning(active);
+                      onNotify(active ? "已开启音乐律动" : "已停止音乐律动");
+                    } catch (e) {
+                      onNotify(String(e), true);
+                    } finally {
+                      setMusicBusy(false);
+                    }
+                  }}
+                >
+                  {musicRunning ? "停止律动" : "开启律动"}
+                </button>
+              </div>
+            </div>
+
+            <div style={{ display: "flex", alignItems: "center", gap: 14, flexWrap: "wrap" }}>
+              <div className="segmented" role="group" aria-label="律动模式">
+                <button
+                  type="button"
+                  className={musicMode === 22 ? "active" : ""}
+                  onClick={() => setMusicMode(22)}
+                >
+                  柱状频谱
+                </button>
+                <button
+                  type="button"
+                  className={musicMode === 20 ? "active" : ""}
+                  onClick={() => setMusicMode(20)}
+                >
+                  图案频谱
+                </button>
+              </div>
+              <div className="segmented" role="group" aria-label="律动样式">
+                {(
+                  [
+                    { id: 0, label: "底部上升" },
+                    { id: 1, label: "居中扩散" },
+                    { id: 2, label: "左侧推进" },
+                  ] as const
+                ).map((st) => (
+                  <button
+                    key={st.id}
+                    type="button"
+                    className={musicStyle === st.id ? "active" : ""}
+                    onClick={async () => {
+                      setMusicStyle(st.id);
+                      if (musicRunning) {
+                        try {
+                          await api.akkoSetMusicViz(true, musicMode, st.id, ledDraft.brightness);
+                        } catch (e) {
+                          onNotify(String(e), true);
+                        }
+                      }
+                    }}
+                  >
+                    {st.label}
+                  </button>
+                ))}
               </div>
             </div>
           </section>
@@ -1164,84 +1259,199 @@ export function KeyboardPage({ status, busy, onStatusUpdate, onNotify }: Keyboar
       )}
 
       {tab === "sleep" && (
-        <section className="m3-card">
-          <div className="setting-row">
-            <div className="setting-row-text">
-              <span className="setting-row-title">按键去抖动 (Debounce)</span>
-              <span className="caption">硬件滤波时间 (ms)，数值越低响应越快。</span>
+        <>
+          <section className="m3-card">
+            <h2 className="section-title">性能与硬件开关</h2>
+
+            <div className="setting-row">
+              <div className="setting-row-text">
+                <span className="setting-row-title">键盘回报率 (Polling Rate)</span>
+                <span className="caption">当前配置 {((status?.activeProfile ?? 0) + 1)} 的 USB 报告频率。</span>
+              </div>
+              <div className="segmented" role="group" aria-label="键盘回报率">
+                {[125, 250, 500, 1000].map((hz) => (
+                  <button
+                    key={hz}
+                    type="button"
+                    className={(status?.pollingRateHz ?? 1000) === hz ? "active" : ""}
+                    disabled={busy || !connected}
+                    onClick={async () => {
+                      try {
+                        const s = await api.akkoSetReportRate(hz);
+                        onStatusUpdate(s);
+                        onNotify(`键盘回报率已设为 ${hz} Hz`);
+                      } catch (e) {
+                        onNotify(String(e), true);
+                      }
+                    }}
+                  >
+                    {hz} Hz
+                  </button>
+                ))}
+              </div>
             </div>
-            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-              <input
-                type="number"
-                className="m3-input"
-                style={{ width: 84 }}
-                min={0}
-                max={50}
-                value={debounceDraft}
-                disabled={busy || !connected}
-                onChange={(e) => setDebounceDraft(Number(e.target.value))}
-              />
+
+            {(
+              [
+                { key: "winLock", title: "锁定 Win 键", desc: "防止游戏中误触 Windows 键切出桌面。" },
+                { key: "wasdSwap", title: "WASD 与方向键互换", desc: "等价于硬件快捷键 Fn + W。" },
+                { key: "ledOff", title: "关闭主背光", desc: "一键熄灭主键盘区背光，不丢失灯效配置。" },
+                { key: "sideLedOff", title: "关闭侧灯", desc: "单独关闭机身两侧 RGB 灯带。" },
+              ] as const
+            ).map((opt) => {
+              const currentOpts = status?.options ?? {
+                winLock: false,
+                wasdSwap: false,
+                ledOff: false,
+                sideLedOff: false,
+                rawB2: 0,
+                rawB3: 0,
+                rawB4: 0,
+              };
+              const checked = currentOpts[opt.key];
+              return (
+                <div className="setting-row" key={opt.key}>
+                  <div className="setting-row-text">
+                    <span className="setting-row-title">{opt.title}</span>
+                    <span className="caption">{opt.desc}</span>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={checked}
+                    aria-label={opt.title}
+                    className={`m3-switch ${checked ? "checked" : ""}`}
+                    disabled={busy || !connected}
+                    onClick={async () => {
+                      try {
+                        const nextOpts = { ...currentOpts, [opt.key]: !checked };
+                        const s = await api.akkoSetKbOptions(nextOpts);
+                        onStatusUpdate(s);
+                      } catch (e) {
+                        onNotify(String(e), true);
+                      }
+                    }}
+                  />
+                </div>
+              );
+            })}
+
+            <div className="setting-row">
+              <div className="setting-row-text">
+                <span className="setting-row-title">按键去抖动 (Debounce)</span>
+                <span className="caption">硬件滤波时间 (ms)，数值越低响应越快。</span>
+              </div>
+              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                <input
+                  type="number"
+                  className="m3-input"
+                  style={{ width: 84 }}
+                  min={0}
+                  max={50}
+                  value={debounceDraft}
+                  disabled={busy || !connected}
+                  onChange={(e) => setDebounceDraft(Number(e.target.value))}
+                />
+                <button
+                  type="button"
+                  className="btn btn-tonal btn-sm"
+                  disabled={busy || !connected}
+                  onClick={async () => {
+                    try {
+                      const s = await api.akkoSetDebounce(debounceDraft);
+                      onStatusUpdate(s);
+                      onNotify("键盘去抖动已保存");
+                    } catch (e) {
+                      onNotify(String(e), true);
+                    }
+                  }}
+                >
+                  应用
+                </button>
+              </div>
+            </div>
+          </section>
+
+          <section className="m3-card">
+            <h2 className="section-title">无线休眠定时器</h2>
+            {(
+              [
+                { key: "idle24gSec", label: "2.4G 浅休眠时间（秒）" },
+                { key: "idleBtSec", label: "蓝牙浅休眠时间（秒）" },
+                { key: "deep24gSec", label: "2.4G 深休眠时间（秒）" },
+                { key: "deepBtSec", label: "蓝牙深休眠时间（秒）" },
+              ] as const
+            ).map((item) => (
+              <div className="setting-row" key={item.key}>
+                <span className="setting-row-title">{item.label}</span>
+                <input
+                  type="number"
+                  className="m3-input"
+                  style={{ width: 110 }}
+                  min={10}
+                  max={7200}
+                  value={sleepDraft[item.key]}
+                  disabled={busy || !connected}
+                  onChange={(e) => setSleepDraft({ ...sleepDraft, [item.key]: Number(e.target.value) })}
+                />
+              </div>
+            ))}
+
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap", paddingTop: 6 }}>
+              {confirmReset ? (
+                <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                  <button
+                    type="button"
+                    className="btn btn-danger btn-sm"
+                    disabled={busy || !connected}
+                    onClick={async () => {
+                      setConfirmReset(false);
+                      try {
+                        const ov = await api.akkoFactoryReset();
+                        if (ov.keyboard) onStatusUpdate(ov.keyboard);
+                        setMusicRunning(false);
+                        onNotify("键盘已恢复出厂设置");
+                      } catch (e) {
+                        onNotify(String(e), true);
+                      }
+                    }}
+                  >
+                    确认重置键盘？
+                  </button>
+                  <button type="button" className="btn btn-text btn-sm" onClick={() => setConfirmReset(false)}>
+                    取消
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  className="btn btn-outlined btn-sm"
+                  disabled={busy || !connected}
+                  onClick={() => setConfirmReset(true)}
+                >
+                  <RotateCcw size={14} /> 恢复出厂设置
+                </button>
+              )}
+
               <button
                 type="button"
-                className="btn btn-tonal btn-sm"
+                className="btn btn-filled"
                 disabled={busy || !connected}
                 onClick={async () => {
                   try {
-                    const s = await api.akkoSetDebounce(debounceDraft);
+                    const s = await api.akkoSetSleep(sleepDraft);
                     onStatusUpdate(s);
-                    onNotify("键盘去抖动已保存");
+                    onNotify("无线休眠定时器已写入键盘");
                   } catch (e) {
                     onNotify(String(e), true);
                   }
                 }}
               >
-                应用
+                保存休眠设置
               </button>
             </div>
-          </div>
-
-          {(
-            [
-              { key: "idle24gSec", label: "2.4G 浅休眠时间（秒）" },
-              { key: "idleBtSec", label: "蓝牙浅休眠时间（秒）" },
-              { key: "deep24gSec", label: "2.4G 深休眠时间（秒）" },
-              { key: "deepBtSec", label: "蓝牙深休眠时间（秒）" },
-            ] as const
-          ).map((item) => (
-            <div className="setting-row" key={item.key}>
-              <span className="setting-row-title">{item.label}</span>
-              <input
-                type="number"
-                className="m3-input"
-                style={{ width: 110 }}
-                min={10}
-                max={7200}
-                value={sleepDraft[item.key]}
-                disabled={busy || !connected}
-                onChange={(e) => setSleepDraft({ ...sleepDraft, [item.key]: Number(e.target.value) })}
-              />
-            </div>
-          ))}
-
-          <div style={{ display: "flex", justifyContent: "flex-end", paddingTop: 6 }}>
-            <button
-              type="button"
-              className="btn btn-filled"
-              disabled={busy || !connected}
-              onClick={async () => {
-                try {
-                  const s = await api.akkoSetSleep(sleepDraft);
-                  onStatusUpdate(s);
-                  onNotify("无线休眠定时器已写入键盘");
-                } catch (e) {
-                  onNotify(String(e), true);
-                }
-              }}
-            >
-              保存休眠设置
-            </button>
-          </div>
-        </section>
+          </section>
+        </>
       )}
     </div>
   );

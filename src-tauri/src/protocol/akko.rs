@@ -6,29 +6,36 @@ use std::time::Duration;
 pub const AKKO_VID: u16 = 0x3151;
 pub const AKKO_5108B_PID: u16 = 0x4003;
 
-// Verified YiChip v3 opcodes (Akko 5108B, device ID 0x047C, FW v3.00).
+// Verified yc300_5108_white opcodes (Akko 5108B, device ID 0x047C, FW v3.00).
+// Confirmed directly against official Akko Cloud Driver yc300 class + live GET probes.
 // Bootloader / firmware flashing opcodes (e.g. 0x7F) are intentionally omitted.
 pub mod cmd {
-    pub const SET_PROFILE: u8 = 0x04;
-    pub const SET_DEBOUNCE: u8 = 0x06;
+    pub const SET_RESET: u8 = 0x02;
+    pub const SET_REPORT: u8 = 0x04;
+    pub const SET_PROFILE: u8 = 0x05;
+    pub const SET_KBOPTION: u8 = 0x06;
     pub const SET_LEDPARAM: u8 = 0x07;
     pub const SET_SLEDPARAM: u8 = 0x08;
     pub const SET_KEYMATRIX: u8 = 0x09;
-    pub const SET_USERPIC: u8 = 0x0A;
     pub const SET_MACRO: u8 = 0x0B;
+    pub const SET_USERPIC: u8 = 0x0C;
+    pub const SET_AUDIO: u8 = 0x0D;
     pub const SET_FN: u8 = 0x10;
+    pub const SET_DEBOUNCE: u8 = 0x11;
     pub const SET_SLEEPTIME: u8 = 0x12;
 
     pub const GET_REV: u8 = 0x80;
-    pub const GET_PROFILE: u8 = 0x84;
-    pub const GET_DEBOUNCE: u8 = 0x86;
+    pub const GET_REPORT: u8 = 0x84;
+    pub const GET_PROFILE: u8 = 0x85;
+    pub const GET_KBOPTION: u8 = 0x86;
     pub const GET_LEDPARAM: u8 = 0x87;
     pub const GET_SLEDPARAM: u8 = 0x88;
     pub const GET_KEYMATRIX: u8 = 0x89;
-    pub const GET_USERPIC: u8 = 0x8A;
     pub const GET_MACRO: u8 = 0x8B;
+    pub const GET_USERPIC: u8 = 0x8C;
     pub const GET_USB_VERSION: u8 = 0x8F;
     pub const GET_FN: u8 = 0x90;
+    pub const GET_DEBOUNCE: u8 = 0x91;
     pub const GET_SLEEPTIME: u8 = 0x92;
 }
 
@@ -108,6 +115,18 @@ pub struct MacroDefinition {
     pub events: Vec<MacroEvent>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct AkkoKbOptions {
+    pub win_lock: bool,
+    pub wasd_swap: bool,
+    pub led_off: bool,
+    pub side_led_off: bool,
+    pub raw_b2: u8,
+    pub raw_b3: u8,
+    pub raw_b4: u8,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AkkoStatus {
@@ -121,6 +140,8 @@ pub struct AkkoStatus {
     pub connection_type: String,
     pub active_profile: u8,
     pub debounce_ms: u8,
+    pub polling_rate_hz: u16,
+    pub options: AkkoKbOptions,
     pub led: AkkoLedParams,
     pub side_led: AkkoLedParams,
     pub sleep: AkkoSleepTimes,
@@ -159,6 +180,76 @@ pub fn decode_usb_version(resp: &[u8; 64]) -> (u16, String) {
 
 pub fn decode_rev(resp: &[u8; 64]) -> String {
     format!("v{}.{:02}", resp[2], resp[1])
+}
+
+pub fn decode_report_rate(resp: &[u8; 64]) -> u16 {
+    match resp[2] {
+        1 => 1000,
+        2 => 500,
+        4 => 250,
+        8 => 125,
+        _ => 1000,
+    }
+}
+
+pub fn encode_report_rate(profile: u8, hz: u16) -> Result<[u8; 65], String> {
+    let code = match hz {
+        1000 => 1u8,
+        500 => 2,
+        250 => 4,
+        125 => 8,
+        _ => return Err("键盘回报率仅支持 125 / 250 / 500 / 1000 Hz".to_string()),
+    };
+    Ok(build_feature_packet(
+        cmd::SET_REPORT,
+        &[profile.min(MAX_PROFILE), code],
+        ChecksumType::Bit7,
+    ))
+}
+
+pub fn decode_kb_options(resp: &[u8; 64]) -> AkkoKbOptions {
+    let b2 = resp[2];
+    AkkoKbOptions {
+        win_lock: (b2 & 0x01) != 0,
+        wasd_swap: (b2 & 0x08) != 0,
+        led_off: (b2 & 0x10) != 0,
+        side_led_off: (b2 & 0x20) != 0,
+        raw_b2: b2,
+        raw_b3: resp[3],
+        raw_b4: resp[4],
+    }
+}
+
+pub fn encode_kb_options(profile: u8, opts: &AkkoKbOptions) -> [u8; 65] {
+    let mut b2 = opts.raw_b2 & !(0x01 | 0x08 | 0x10 | 0x20);
+    if opts.win_lock {
+        b2 |= 0x01;
+    }
+    if opts.wasd_swap {
+        b2 |= 0x08;
+    }
+    if opts.led_off {
+        b2 |= 0x10;
+    }
+    if opts.side_led_off {
+        b2 |= 0x20;
+    }
+    build_feature_packet(
+        cmd::SET_KBOPTION,
+        &[profile.min(MAX_PROFILE), b2, opts.raw_b3, opts.raw_b4],
+        ChecksumType::Bit7,
+    )
+}
+
+pub fn encode_audio_viz_packet(bands: &[u8; 32]) -> [u8; 65] {
+    let mut pkt = [0u8; 65];
+    let payload = &mut pkt[1..65];
+    payload[0] = cmd::SET_AUDIO;
+    payload[7] = (255u16 - cmd::SET_AUDIO as u16) as u8;
+    for (i, &val) in bands.iter().enumerate() {
+        payload[8 + i] = val.min(6);
+    }
+    pkt
 }
 
 pub fn decode_led_params(resp: &[u8; 64], is_side: bool) -> AkkoLedParams {
@@ -359,9 +450,10 @@ pub fn encode_userpic_pages(slot: u8, colors: &[RgbColor]) -> Result<Vec<[u8; 65
         let chunk = &flat[start..end];
         let mut params = vec![0u8; 7 + chunk.len()];
         params[0] = slot;
-        params[1] = page as u8;
-        params[2] = chunk.len() as u8;
-        params[3] = u8::from(end == flat.len());
+        let total_len = (flat.len() as u16).to_le_bytes();
+        params[1] = total_len[0];
+        params[2] = total_len[1];
+        params[3] = page as u8;
         params[7..7 + chunk.len()].copy_from_slice(chunk);
         packets.push(build_feature_packet(
             cmd::SET_USERPIC,
@@ -646,7 +738,14 @@ impl AkkoDriver {
             decode_rev(&rev)
         };
         let profile_resp = self.query_echo(cmd::GET_PROFILE, &[])?;
+        let active_profile = profile_resp[1].min(MAX_PROFILE);
         let debounce_resp = self.query_echo(cmd::GET_DEBOUNCE, &[])?;
+        let report_resp = self
+            .query_echo(cmd::GET_REPORT, &[active_profile])
+            .unwrap_or([0u8; 64]);
+        let options_resp = self
+            .query_echo(cmd::GET_KBOPTION, &[active_profile])
+            .unwrap_or([0u8; 64]);
         let led_resp = self.query_echo(cmd::GET_LEDPARAM, &[])?;
         let sled_resp = self.query_echo(cmd::GET_SLEDPARAM, &[])?;
         let sleep_resp = self.query_echo(cmd::GET_SLEEPTIME, &[])?;
@@ -664,8 +763,10 @@ impl AkkoDriver {
             firmware_version,
             protocol_family: "YiChip v3".to_string(),
             connection_type: "USB 有线".to_string(),
-            active_profile: profile_resp[2].min(MAX_PROFILE),
+            active_profile,
             debounce_ms: debounce_resp[2],
+            polling_rate_hz: decode_report_rate(&report_resp),
+            options: decode_kb_options(&options_resp),
             led: decode_led_params(&led_resp, false),
             side_led: decode_led_params(&sled_resp, true),
             sleep: decode_sleep_times(&sleep_resp),
@@ -693,8 +794,36 @@ impl AkkoDriver {
     }
 
     pub fn set_debounce_fast(&mut self, debounce_ms: u8) -> Result<(), String> {
-        let pkt = build_feature_packet(cmd::SET_DEBOUNCE, &[debounce_ms.min(50)], ChecksumType::Bit7);
+        let pkt = build_feature_packet(
+            cmd::SET_DEBOUNCE,
+            &[0, debounce_ms.min(50)],
+            ChecksumType::Bit7,
+        );
         self.send_packet_resilient(&pkt, 40)
+    }
+
+    pub fn set_report_rate_fast(&mut self, profile: u8, hz: u16) -> Result<(), String> {
+        let pkt = encode_report_rate(profile, hz)?;
+        self.send_packet_resilient(&pkt, 40)
+    }
+
+    pub fn set_kb_options_fast(
+        &mut self,
+        profile: u8,
+        opts: &AkkoKbOptions,
+    ) -> Result<(), String> {
+        let pkt = encode_kb_options(profile, opts);
+        self.send_packet_resilient(&pkt, 45)
+    }
+
+    pub fn factory_reset(&mut self) -> Result<(), String> {
+        let pkt = build_feature_packet(cmd::SET_RESET, &[], ChecksumType::Bit7);
+        self.send_packet_resilient(&pkt, 300)
+    }
+
+    pub fn send_audio_bands(&mut self, bands: &[u8; 32]) -> Result<(), String> {
+        let pkt = encode_audio_viz_packet(bands);
+        self.handle.set_feature(&pkt)
     }
 
     pub fn set_sleep_fast(&mut self, sleep: &AkkoSleepTimes) -> Result<(), String> {
@@ -800,6 +929,26 @@ mod tests {
 
         let led_pkt = build_feature_packet(cmd::GET_LEDPARAM, &[], ChecksumType::Bit7);
         assert_eq!(led_pkt[8], 0x78);
+
+        let rate_pkt = encode_report_rate(0, 500).unwrap();
+        assert_eq!(rate_pkt[1], cmd::SET_REPORT);
+        assert_eq!(rate_pkt[3], 2);
+
+        let mut opt_resp = [0u8; 64];
+        opt_resp[2] = 0x01 | 0x08 | 0x10;
+        let opts = decode_kb_options(&opt_resp);
+        assert!(opts.win_lock && opts.wasd_swap && opts.led_off && !opts.side_led_off);
+        let opt_pkt = encode_kb_options(1, &opts);
+        assert_eq!(opt_pkt[1], cmd::SET_KBOPTION);
+        assert_eq!(opt_pkt[2], 1);
+        assert_eq!(opt_pkt[3], 0x19);
+
+        let bands = [7u8; 32];
+        let aud = encode_audio_viz_packet(&bands);
+        assert_eq!(aud[1], cmd::SET_AUDIO);
+        assert_eq!(aud[8], 255 - cmd::SET_AUDIO);
+        assert_eq!(aud[9], 6);
+        assert_eq!(aud[40], 6);
     }
 
     #[test]

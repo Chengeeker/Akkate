@@ -1,4 +1,4 @@
-use crate::protocol::akko::{AkkoDriver, AkkoLedParams, AkkoSleepTimes};
+use crate::protocol::akko::{AkkoDriver, AkkoKbOptions, AkkoLedParams, AkkoSleepTimes};
 use crate::state::AppState;
 use crate::tray::update_tray;
 use serde::Serialize;
@@ -16,6 +16,8 @@ pub struct AkkoQueue {
     pub pending_led: Option<AkkoLedParams>,
     pub pending_side_led: Option<AkkoLedParams>,
     pub pending_debounce: Option<u8>,
+    pub pending_report_rate: Option<(u8, u16)>,
+    pub pending_kb_options: Option<(u8, AkkoKbOptions)>,
     pub pending_sleep: Option<AkkoSleepTimes>,
     pub needs_reconcile: bool,
     pub reconcile_after: Option<Instant>,
@@ -27,6 +29,8 @@ impl AkkoQueue {
             || self.pending_led.is_some()
             || self.pending_side_led.is_some()
             || self.pending_debounce.is_some()
+            || self.pending_report_rate.is_some()
+            || self.pending_kb_options.is_some()
             || self.pending_sleep.is_some()
     }
 
@@ -36,6 +40,8 @@ impl AkkoQueue {
             pending_led: self.pending_led.take(),
             pending_side_led: self.pending_side_led.take(),
             pending_debounce: self.pending_debounce.take(),
+            pending_report_rate: self.pending_report_rate.take(),
+            pending_kb_options: self.pending_kb_options.take(),
             pending_sleep: self.pending_sleep.take(),
             needs_reconcile: false,
             reconcile_after: None,
@@ -106,6 +112,24 @@ impl AkkoWorker {
         let (lock, cvar) = &*self.inner;
         let mut q = lock.lock().unwrap();
         q.pending_debounce = Some(debounce_ms);
+        q.needs_reconcile = false;
+        q.reconcile_after = None;
+        cvar.notify_one();
+    }
+
+    pub fn enqueue_report_rate(&self, profile: u8, rate_hz: u16) {
+        let (lock, cvar) = &*self.inner;
+        let mut q = lock.lock().unwrap();
+        q.pending_report_rate = Some((profile, rate_hz));
+        q.needs_reconcile = false;
+        q.reconcile_after = None;
+        cvar.notify_one();
+    }
+
+    pub fn enqueue_kb_options(&self, profile: u8, options: AkkoKbOptions) {
+        let (lock, cvar) = &*self.inner;
+        let mut q = lock.lock().unwrap();
+        q.pending_kb_options = Some((profile, options));
         q.needs_reconcile = false;
         q.reconcile_after = None;
         cvar.notify_one();
@@ -217,6 +241,20 @@ impl AkkoWorker {
                         if write_err.is_none() {
                             if let Some(debounce) = work.pending_debounce {
                                 if let Err(e) = d.set_debounce_fast(debounce) {
+                                    write_err = Some(e);
+                                }
+                            }
+                        }
+                        if write_err.is_none() {
+                            if let Some((profile, rate_hz)) = work.pending_report_rate {
+                                if let Err(e) = d.set_report_rate_fast(profile, rate_hz) {
+                                    write_err = Some(e);
+                                }
+                            }
+                        }
+                        if write_err.is_none() {
+                            if let Some((profile, ref opts)) = work.pending_kb_options {
+                                if let Err(e) = d.set_kb_options_fast(profile, opts) {
                                     write_err = Some(e);
                                 }
                             }

@@ -1,15 +1,19 @@
 import { useEffect, useRef, useState } from "react";
-import { Battery, BatteryCharging, Gauge, Sliders } from "lucide-react";
+import { Battery, BatteryCharging, Gauge, Sliders, MousePointerClick, MonitorCog, RotateCcw } from "lucide-react";
+import { api } from "../api/bridge";
 import { MouseVisualG3m } from "../components/MouseVisualG3m";
-import type { G3mProEdit, G3mProStatus } from "../types";
+import { HID_KEY_OPTIONS } from "../data/akko5108bLayout";
+import type { G3mButtonSlot, G3mProEdit, G3mProStatus, SystemMouseSettings } from "../types";
 
 interface MousePageProps {
   status: G3mProStatus | null;
   busy: boolean;
   onEdit: (edit: G3mProEdit, successMsg: string) => Promise<void>;
+  onStatusUpdate: (next: G3mProStatus) => void;
+  onNotify: (msg: string, isError?: boolean) => void;
 }
 
-type MouseTab = "dpi" | "sensor";
+type MouseTab = "dpi" | "sensor" | "buttons" | "system";
 
 const POLLING_OPTIONS = [125, 250, 500, 1000];
 const DEBOUNCE_OPTIONS = [4, 6, 8, 10, 12];
@@ -18,14 +22,40 @@ const LIFT_OPTIONS = [
   { id: "Medium", label: "中 (Medium)" },
   { id: "High", label: "高 (High)" },
 ];
-
 const QUICK_DPI_PRESETS = [800, 1200, 1600, 2400, 3200];
 
-export function MousePage({ status, busy, onEdit }: MousePageProps) {
+const MOUSE_TARGET_OPTIONS: Array<{ label: string; raw: [number, number, number] }> = [
+  { label: "鼠标左键", raw: [0x10, 0x01, 0x00] },
+  { label: "鼠标右键", raw: [0x10, 0x02, 0x00] },
+  { label: "鼠标中键", raw: [0x10, 0x04, 0x00] },
+  { label: "鼠标后退", raw: [0x10, 0x08, 0x01] },
+  { label: "鼠标前进", raw: [0x10, 0x10, 0x01] },
+];
+
+export function MousePage({ status, busy, onEdit, onStatusUpdate, onNotify }: MousePageProps) {
   const [tab, setTab] = useState<MouseTab>("dpi");
   const [dpiDrafts, setDpiDrafts] = useState<Record<number, number>>({});
   const [colorDrafts, setColorDrafts] = useState<Record<number, string>>({});
   const colorTimersRef = useRef<Record<number, number>>({});
+
+  // Buttons mapping state
+  const [buttons, setButtons] = useState<G3mButtonSlot[]>([]);
+  const [selectedSlot, setSelectedSlot] = useState<number | null>(null);
+  const [btnKind, setBtnKind] = useState<"mouse" | "dpi_cycle" | "keyboard" | "empty">("mouse");
+  const [btnMouseIdx, setBtnMouseIdx] = useState(0);
+  const [btnMods, setBtnMods] = useState(0);
+  const [btnHidCode, setBtnHidCode] = useState(0x06);
+  const [btnBusy, setBtnBusy] = useState(false);
+
+  // Windows system mouse settings
+  const [sysSettings, setSysSettings] = useState<SystemMouseSettings>({
+    pointerSpeed: 10,
+    enhancePrecision: false,
+    doubleClickMs: 500,
+    wheelLines: 3,
+  });
+  const [sysBusy, setSysBusy] = useState(false);
+  const [confirmReset, setConfirmReset] = useState(false);
 
   useEffect(() => {
     const timers = colorTimersRef.current;
@@ -37,6 +67,23 @@ export function MousePage({ status, busy, onEdit }: MousePageProps) {
   const connected = Boolean(status?.connected && status.settings);
   const settings = status?.settings;
   const activeStage = settings?.stages.find((s) => s.slot === settings.activeSlot);
+
+  useEffect(() => {
+    if (tab === "buttons" && connected) {
+      api
+        .hecateReadButtons()
+        .then((list) => {
+          setButtons(list);
+          if (selectedSlot === null && list.length > 0) setSelectedSlot(list[0].slot);
+        })
+        .catch((e) => onNotify(String(e), true));
+    } else if (tab === "system") {
+      api
+        .getSystemMouseSettings()
+        .then(setSysSettings)
+        .catch((e) => onNotify(String(e), true));
+    }
+  }, [tab, connected, selectedSlot, onNotify]);
 
   const commitDpi = async (slot: number, rawVal: number) => {
     const step = settings?.dpiStep ?? 50;
@@ -72,6 +119,42 @@ export function MousePage({ status, busy, onEdit }: MousePageProps) {
         return next;
       });
     }, 220);
+  };
+
+  const saveSysSettings = async (next: SystemMouseSettings, msg?: string) => {
+    setSysSettings(next);
+    setSysBusy(true);
+    try {
+      const saved = await api.setSystemMouseSettings(next);
+      setSysSettings(saved);
+      if (msg) onNotify(msg);
+    } catch (e) {
+      onNotify(String(e), true);
+    } finally {
+      setSysBusy(false);
+    }
+  };
+
+  const handleSaveButton = async () => {
+    if (selectedSlot === null) return;
+    let raw: [number, number, number] = [0, 0, 0];
+    if (btnKind === "mouse") {
+      raw = MOUSE_TARGET_OPTIONS[btnMouseIdx].raw;
+    } else if (btnKind === "dpi_cycle") {
+      raw = [0x13, 0x03, 0x00];
+    } else if (btnKind === "keyboard") {
+      raw = [0x20, btnMods, btnHidCode];
+    }
+    setBtnBusy(true);
+    try {
+      const updated = await api.hecateSetButton(selectedSlot, raw);
+      setButtons(updated);
+      onNotify(`槽位 ${selectedSlot} 按键映射已写入并校验`);
+    } catch (e) {
+      onNotify(String(e), true);
+    } finally {
+      setBtnBusy(false);
+    }
   };
 
   return (
@@ -113,23 +196,17 @@ export function MousePage({ status, busy, onEdit }: MousePageProps) {
       )}
 
       <div className="m3-tabs" role="tablist" aria-label="鼠标功能分页">
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === "dpi"}
-          className={`m3-tab ${tab === "dpi" ? "active" : ""}`}
-          onClick={() => setTab("dpi")}
-        >
+        <button type="button" role="tab" aria-selected={tab === "dpi"} className={`m3-tab ${tab === "dpi" ? "active" : ""}`} onClick={() => setTab("dpi")}>
           <Gauge size={16} /> DPI 与指示灯
         </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === "sensor"}
-          className={`m3-tab ${tab === "sensor" ? "active" : ""}`}
-          onClick={() => setTab("sensor")}
-        >
+        <button type="button" role="tab" aria-selected={tab === "sensor"} className={`m3-tab ${tab === "sensor" ? "active" : ""}`} onClick={() => setTab("sensor")}>
           <Sliders size={16} /> 传感器与回报率
+        </button>
+        <button type="button" role="tab" aria-selected={tab === "buttons"} className={`m3-tab ${tab === "buttons" ? "active" : ""}`} onClick={() => setTab("buttons")}>
+          <MousePointerClick size={16} /> 按键映射
+        </button>
+        <button type="button" role="tab" aria-selected={tab === "system"} className={`m3-tab ${tab === "system" ? "active" : ""}`} onClick={() => setTab("system")}>
+          <MonitorCog size={16} /> 系统与高级
         </button>
       </div>
 
@@ -173,6 +250,7 @@ export function MousePage({ status, busy, onEdit }: MousePageProps) {
                 ))}
               </div>
             )}
+
             <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
               {(settings?.stages ?? []).map((stage) => {
                 const isActive = stage.slot === settings?.activeSlot;
@@ -375,6 +453,237 @@ export function MousePage({ status, busy, onEdit }: MousePageProps) {
                   )
                 }
               />
+            </div>
+          </section>
+        )}
+
+        {tab === "buttons" && (
+          <section className="m3-card">
+            <div>
+              <h2 className="section-title">鼠标按键映射（0x07 读取 / 0x0B·0x09 回读校验写入）</h2>
+              <p className="caption" style={{ margin: "3px 0 0" }}>
+                选中任意槽位即可修改目标功能。写入后会强制回读校验，若当前接收器固件忽略写入会明确提示且不损坏原配置。
+              </p>
+            </div>
+
+            <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+              {buttons.map((b) => {
+                const active = selectedSlot === b.slot;
+                return (
+                  <button
+                    key={b.slot}
+                    type="button"
+                    className={`palette-option ${active ? "active" : ""}`}
+                    onClick={() => setSelectedSlot(b.slot)}
+                    style={{ width: "100%", textAlign: "left" }}
+                  >
+                    <span style={{ display: "flex", alignItems: "center", gap: 12 }}>
+                      <span style={{ fontWeight: 600, minWidth: 96 }}>{b.name}</span>
+                      <span>{b.label}</span>
+                    </span>
+                    <span className="caption" style={{ fontFamily: "ui-monospace, Consolas, monospace" }}>
+                      {b.raw.map((v) => v.toString(16).toUpperCase().padStart(2, "0")).join(" ")}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {selectedSlot !== null && (
+              <div className="m3-inset" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+                <div className="segmented" role="group" aria-label="目标动作类型" style={{ alignSelf: "flex-start" }}>
+                  <button type="button" className={btnKind === "mouse" ? "active" : ""} onClick={() => setBtnKind("mouse")}>鼠标按键</button>
+                  <button type="button" className={btnKind === "dpi_cycle" ? "active" : ""} onClick={() => setBtnKind("dpi_cycle")}>DPI 循环</button>
+                  <button type="button" className={btnKind === "keyboard" ? "active" : ""} onClick={() => setBtnKind("keyboard")}>键盘按键</button>
+                  <button type="button" className={btnKind === "empty" ? "active" : ""} onClick={() => setBtnKind("empty")}>取消分配</button>
+                </div>
+
+                <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+                  {btnKind === "mouse" && (
+                    <select className="m3-select" value={btnMouseIdx} onChange={(e) => setBtnMouseIdx(Number(e.target.value))}>
+                      {MOUSE_TARGET_OPTIONS.map((opt, idx) => (
+                        <option key={opt.label} value={idx}>{opt.label}</option>
+                      ))}
+                    </select>
+                  )}
+
+                  {btnKind === "keyboard" && (
+                    <>
+                      <select className="m3-select" value={btnHidCode} onChange={(e) => setBtnHidCode(Number(e.target.value))}>
+                        {HID_KEY_OPTIONS.map((k) => (
+                          <option key={k.code} value={k.code}>{k.label}</option>
+                        ))}
+                      </select>
+                      {[
+                        { bit: 0x01, label: "Ctrl" },
+                        { bit: 0x02, label: "Shift" },
+                        { bit: 0x04, label: "Alt" },
+                        { bit: 0x08, label: "Win" },
+                      ].map((m) => (
+                        <button
+                          key={m.bit}
+                          type="button"
+                          className={`mod-chip ${(btnMods & m.bit) !== 0 ? "active" : ""}`}
+                          onClick={() => setBtnMods((p) => p ^ m.bit)}
+                        >
+                          {m.label}
+                        </button>
+                      ))}
+                    </>
+                  )}
+
+                  <button
+                    type="button"
+                    className="btn btn-filled"
+                    disabled={btnBusy || !connected}
+                    onClick={handleSaveButton}
+                  >
+                    {btnBusy ? "正在写入校验…" : "写入并校验"}
+                  </button>
+                </div>
+              </div>
+            )}
+          </section>
+        )}
+
+        {tab === "system" && (
+          <section className="m3-card">
+            <div>
+              <h2 className="section-title">Windows 系统鼠标参数</h2>
+              <p className="caption" style={{ margin: "3px 0 0" }}>
+                直接对接 Windows 系统 API（与 HECATE Connect 同款项），无需常驻后台进程。
+              </p>
+            </div>
+
+            <div className="setting-row">
+              <div className="setting-row-text">
+                <span className="setting-row-title">指针移动速度：{sysSettings.pointerSpeed} / 20</span>
+                <span className="caption">默认值为 10（1:1 无插值）。</span>
+              </div>
+              <div style={{ width: 220, display: "flex", alignItems: "center", gap: 10 }}>
+                <input
+                  type="range"
+                  className="m3-slider"
+                  min={1}
+                  max={20}
+                  step={1}
+                  value={sysSettings.pointerSpeed}
+                  disabled={sysBusy}
+                  onChange={(e) =>
+                    setSysSettings((p) => ({ ...p, pointerSpeed: Number(e.target.value) }))
+                  }
+                  onMouseUp={() => void saveSysSettings(sysSettings)}
+                  onKeyUp={() => void saveSysSettings(sysSettings)}
+                />
+              </div>
+            </div>
+
+            <div className="setting-row">
+              <div className="setting-row-text">
+                <span className="setting-row-title">提高指针精确度</span>
+                <span className="caption">Windows 鼠标加速度，FPS 游戏玩家通常建议关闭。</span>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={sysSettings.enhancePrecision}
+                className={`m3-switch ${sysSettings.enhancePrecision ? "checked" : ""}`}
+                disabled={sysBusy}
+                onClick={() =>
+                  void saveSysSettings(
+                    { ...sysSettings, enhancePrecision: !sysSettings.enhancePrecision },
+                    `已${sysSettings.enhancePrecision ? "关闭" : "开启"}提高指针精确度`
+                  )
+                }
+              />
+            </div>
+
+            <div className="setting-row">
+              <div className="setting-row-text">
+                <span className="setting-row-title">双击速度：{sysSettings.doubleClickMs} ms</span>
+                <span className="caption">数值越小，双击判定间隔越快（默认 500 ms）。</span>
+              </div>
+              <div style={{ width: 220 }}>
+                <input
+                  type="range"
+                  className="m3-slider"
+                  min={200}
+                  max={900}
+                  step={25}
+                  value={sysSettings.doubleClickMs}
+                  disabled={sysBusy}
+                  onChange={(e) =>
+                    setSysSettings((p) => ({ ...p, doubleClickMs: Number(e.target.value) }))
+                  }
+                  onMouseUp={() => void saveSysSettings(sysSettings)}
+                  onKeyUp={() => void saveSysSettings(sysSettings)}
+                />
+              </div>
+            </div>
+
+            <div className="setting-row">
+              <div className="setting-row-text">
+                <span className="setting-row-title">滚轮每次滚动</span>
+                <span className="caption">设置滚动一格对应的行数或整屏滚动。</span>
+              </div>
+              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                <select
+                  className="m3-select"
+                  value={sysSettings.wheelLines < 0 ? -1 : sysSettings.wheelLines}
+                  disabled={sysBusy}
+                  onChange={(e) =>
+                    void saveSysSettings(
+                      { ...sysSettings, wheelLines: Number(e.target.value) },
+                      "滚轮滚动设置已更新"
+                    )
+                  }
+                >
+                  {[1, 2, 3, 4, 5, 6, 8, 10, 12].map((n) => (
+                    <option key={n} value={n}>{n} 行</option>
+                  ))}
+                  <option value={-1}>每次滚动一屏</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="setting-row" style={{ borderBottom: "none" }}>
+              <div className="setting-row-text">
+                <span className="setting-row-title">恢复鼠标默认传感器配置</span>
+                <span className="caption">重置 7 档 DPI、1000 Hz、8 ms 去抖动与默认指示灯颜色。</span>
+              </div>
+              {confirmReset ? (
+                <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                  <button
+                    type="button"
+                    className="btn btn-danger btn-sm"
+                    disabled={busy || !connected}
+                    onClick={async () => {
+                      setConfirmReset(false);
+                      try {
+                        const s = await api.hecateFactoryReset();
+                        onStatusUpdate(s);
+                        onNotify("鼠标已恢复默认传感器配置");
+                      } catch (e) {
+                        onNotify(String(e), true);
+                      }
+                    }}
+                  >
+                    确认恢复？
+                  </button>
+                  <button type="button" className="btn btn-text btn-sm" onClick={() => setConfirmReset(false)}>
+                    取消
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  className="btn btn-outlined btn-sm"
+                  disabled={busy || !connected}
+                  onClick={() => setConfirmReset(true)}
+                >
+                  <RotateCcw size={14} /> 恢复默认
+                </button>
+              )}
             </div>
           </section>
         )}

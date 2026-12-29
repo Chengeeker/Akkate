@@ -17,11 +17,14 @@ pub mod read_cmd {
     pub const END: u8 = 0x02;
     pub const HEADER: u8 = 0x03;
     pub const PROFILE: u8 = 0x05;
+    pub const KEY_MAPPING: u8 = 0x07;
     pub const BATTERY: u8 = 0x1A;
 }
 
 pub mod write_cmd {
     pub const PROFILE: u8 = 0x06;
+    pub const KEY_MAPPING_PERSISTENT: u8 = 0x09;
+    pub const KEY_MAPPING_LIVE: u8 = 0x0B;
     pub const ACTIVE_STAGE: u8 = 0x28;
     pub const POLLING_RATE: u8 = 0x29;
 }
@@ -94,6 +97,84 @@ pub struct G3mProStatus {
     pub battery: Option<G3mProBattery>,
     pub settings: Option<G3mProSettings>,
     pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct G3mButtonSlot {
+    pub slot: u8,
+    pub name: String,
+    pub raw: [u8; 3],
+    pub kind: String, // "empty" | "mouse" | "dpi_cycle" | "keyboard" | "unknown"
+    pub label: String,
+}
+
+const G3M_SLOT_NAMES: [&str; 6] = [
+    "左键",
+    "中键（滚轮）",
+    "右键",
+    "前进侧键",
+    "后退侧键",
+    "DPI 切换键",
+];
+
+pub fn describe_g3m_key_action(raw: [u8; 3]) -> (String, String) {
+    match raw[0] {
+        0x00 => ("empty".to_string(), "未分配".to_string()),
+        0x10 => {
+            let label = match raw[1] {
+                0x01 => "鼠标左键",
+                0x02 => "鼠标右键",
+                0x04 => "鼠标中键",
+                0x08 => "鼠标后退",
+                0x10 => "鼠标前进",
+                _ => return ("mouse".to_string(), format!("鼠标键 (0x{:02X})", raw[1])),
+            };
+            ("mouse".to_string(), label.to_string())
+        }
+        0x13 if raw[1] == 0x03 && raw[2] == 0x00 => ("dpi_cycle".to_string(), "DPI 循环".to_string()),
+        0x20 => {
+            let mut mods = Vec::new();
+            if raw[1] & 0x01 != 0 {
+                mods.push("Ctrl");
+            }
+            if raw[1] & 0x02 != 0 {
+                mods.push("Shift");
+            }
+            if raw[1] & 0x04 != 0 {
+                mods.push("Alt");
+            }
+            if raw[1] & 0x08 != 0 {
+                mods.push("Win");
+            }
+            let key_label = match raw[2] {
+                0x04..=0x1d => ((b'A' + (raw[2] - 0x04)) as char).to_string(),
+                0x1e..=0x26 => ((b'1' + (raw[2] - 0x1e)) as char).to_string(),
+                0x27 => "0".to_string(),
+                0x28 => "Enter".to_string(),
+                0x29 => "Esc".to_string(),
+                0x2a => "Backspace".to_string(),
+                0x2b => "Tab".to_string(),
+                0x2c => "Space".to_string(),
+                0x3a..=0x45 => format!("F{}", raw[2] - 0x3a + 1),
+                0x4f => "→".to_string(),
+                0x50 => "←".to_string(),
+                0x51 => "↓".to_string(),
+                0x52 => "↑".to_string(),
+                c => format!("HID 0x{c:02X}"),
+            };
+            let full = if mods.is_empty() {
+                key_label
+            } else {
+                format!("{}+{key_label}", mods.join("+"))
+            };
+            ("keyboard".to_string(), full)
+        }
+        _ => (
+            "unknown".to_string(),
+            format!("未知 ({:02X} {:02X} {:02X})", raw[0], raw[1], raw[2]),
+        ),
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -559,6 +640,130 @@ impl HecateDriver {
         }
         self.read_status()
     }
+
+    pub fn read_buttons(&self) -> Result<Vec<G3mButtonSlot>, String> {
+        let (_slots_count, _chunk, table) = self.with_session(|| self.read_keymap_raw())?;
+        Ok(parse_button_slots(&table))
+    }
+
+    fn read_keymap_raw(&self) -> Result<(usize, usize, Vec<u8>), String> {
+        let hdr_vec = self.read_chunks(read_cmd::HEADER, HEADER_LEN, 0, HEADER_CHUNK)?;
+        let mut header = [0u8; HEADER_LEN];
+        header.copy_from_slice(&hdr_vec);
+        let chunk_len = parse_chunk_length(&header)?;
+        let slots = header[5] as usize;
+        if slots == 0 || slots > 170 {
+            return Err(format!("设备返回了无效的按键槽位数量: {slots}"));
+        }
+        let table = self.read_chunks(read_cmd::KEY_MAPPING, slots * 3, 0, chunk_len)?;
+        Ok((slots, chunk_len, table))
+    }
+
+    fn write_keymap_chunks(
+        &self,
+        cmd_byte: u8,
+        data: &[u8],
+        chunk_len: usize,
+    ) -> Result<(), String> {
+        let mut pos = 0usize;
+        while pos < data.len() {
+            let end = (pos + chunk_len).min(data.len());
+            let req = encode_report(cmd_byte, end - pos, pos as u16, &data[pos..end])?;
+            self.exchange(&req, true)?;
+            pos = end;
+        }
+        Ok(())
+    }
+
+    pub fn set_button_verified(&self, slot: u8, raw: [u8; 3]) -> Result<Vec<G3mButtonSlot>, String> {
+        let (slots, chunk_len, mut table) = self.with_session(|| self.read_keymap_raw())?;
+        if slot as usize >= slots {
+            return Err(format!("按键槽位 {slot} 超出范围 (0-{})", slots - 1));
+        }
+        let base = slot as usize * 3;
+        table[base..base + 3].copy_from_slice(&raw);
+
+        // Path 1: try volatile live-write (0x0B) without session.
+        let live_ok = self
+            .write_keymap_chunks(write_cmd::KEY_MAPPING_LIVE, &table, chunk_len)
+            .is_ok();
+        if live_ok {
+            if let Ok((_s, _c, rb)) = self.with_session(|| self.read_keymap_raw()) {
+                if rb == table {
+                    return Ok(parse_button_slots(&rb));
+                }
+            }
+        }
+
+        // Path 2: persistent write (0x09) wrapped inside a configuration session.
+        let _ = self.with_session(|| {
+            self.write_keymap_chunks(write_cmd::KEY_MAPPING_PERSISTENT, &table, chunk_len)
+        });
+
+        let (_s, _c, verify) = self.with_session(|| self.read_keymap_raw())?;
+        if verify[base..base + 3] != raw {
+            return Err(
+                "当前鼠标固件拒绝或忽略了按键映射写入（原始配置未受影响），改键仍需官方驱动或更高固件支持"
+                    .to_string(),
+            );
+        }
+        Ok(parse_button_slots(&verify))
+    }
+
+    pub fn restore_factory_profile(&self) -> Result<G3mProStatus, String> {
+        let defaults: &[(u8, u16, &str)] = &[
+            (0, 400, "#ff0000"),
+            (1, 800, "#fe6523"),
+            (2, 1000, "#fce514"),
+            (3, 1200, "#00c400"),
+            (4, 1400, "#00ce7f"),
+            (5, 1600, "#090087"),
+            (6, 2500, "#210143"),
+        ];
+        let mut edits = Vec::new();
+        for &(slot, dpi, color) in defaults {
+            edits.push(G3mProEdit::StageEnabled {
+                slot,
+                enabled: true,
+            });
+            edits.push(G3mProEdit::Dpi { slot, dpi });
+            edits.push(G3mProEdit::Color {
+                slot,
+                color: color.to_string(),
+            });
+        }
+        edits.push(G3mProEdit::ActiveStage { slot: 5 });
+        edits.push(G3mProEdit::PollingRate { rate: 1000 });
+        edits.push(G3mProEdit::Debounce { milliseconds: 8 });
+        edits.push(G3mProEdit::LiftOff {
+            level: "Low".to_string(),
+        });
+        edits.push(G3mProEdit::AngleSnapping { enabled: false });
+        edits.push(G3mProEdit::RippleControl { enabled: false });
+        self.apply_edits_and_verify(&edits)
+    }
+}
+
+fn parse_button_slots(table: &[u8]) -> Vec<G3mButtonSlot> {
+    let mut out = Vec::new();
+    for (idx, chunk) in table.chunks_exact(3).enumerate() {
+        let raw = [chunk[0], chunk[1], chunk[2]];
+        if idx < G3M_SLOT_NAMES.len() || raw != [0, 0, 0] {
+            let name = G3M_SLOT_NAMES
+                .get(idx)
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| format!("扩展槽位 {idx}"));
+            let (kind, label) = describe_g3m_key_action(raw);
+            out.push(G3mButtonSlot {
+                slot: idx as u8,
+                name,
+                raw,
+                kind,
+                label,
+            });
+        }
+    }
+    out
 }
 
 pub type BatchProfileUpdate = ([u8; PROFILE_LEN], Vec<(u8, u8)>);
@@ -714,5 +919,21 @@ mod tests {
         assert_eq!(updated[DEBOUNCE_OFFSET], 0);
         assert_eq!(updated[ACTIVE_STAGE_OFFSET], 3);
         assert_eq!(runtimes.len(), 2);
+    }
+
+    #[test]
+    fn decodes_g3m_button_actions() {
+        assert_eq!(
+            describe_g3m_key_action([0x10, 0x01, 0x00]),
+            ("mouse".to_string(), "鼠标左键".to_string())
+        );
+        assert_eq!(
+            describe_g3m_key_action([0x13, 0x03, 0x00]),
+            ("dpi_cycle".to_string(), "DPI 循环".to_string())
+        );
+        assert_eq!(
+            describe_g3m_key_action([0x20, 0x01, 0x06]),
+            ("keyboard".to_string(), "Ctrl+C".to_string())
+        );
     }
 }
