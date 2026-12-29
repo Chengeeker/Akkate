@@ -60,7 +60,7 @@ mod imp {
                 null_mut(),
                 DIGCF_PRESENT | DIGCF_DEVICEINTERFACE,
             );
-            if info == INVALID_HANDLE_VALUE {
+            if info == INVALID_HANDLE_VALUE as isize {
                 return Err(format!("SetupDiGetClassDevsW failed: {}", GetLastError()));
             }
 
